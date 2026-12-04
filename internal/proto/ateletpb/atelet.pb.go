@@ -3101,9 +3101,11 @@ type SecurityContext struct {
 	// run_as_non_root fails Run and Restore when the resolved uid is 0.
 	//
 	// +k8s:optional
-	RunAsNonRoot  bool `protobuf:"varint,5,opt,name=run_as_non_root,json=runAsNonRoot,proto3" json:"run_as_non_root,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	RunAsNonRoot bool `protobuf:"varint,5,opt,name=run_as_non_root,json=runAsNonRoot,proto3" json:"run_as_non_root,omitempty"`
+	// +k8s:optional
+	NoNewPrivileges bool `protobuf:"varint,6,opt,name=no_new_privileges,json=noNewPrivileges,proto3" json:"no_new_privileges,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *SecurityContext) Reset() {
@@ -3167,6 +3169,13 @@ func (x *SecurityContext) GetSupplementalGroups() []int32 {
 func (x *SecurityContext) GetRunAsNonRoot() bool {
 	if x != nil {
 		return x.RunAsNonRoot
+	}
+	return false
+}
+
+func (x *SecurityContext) GetNoNewPrivileges() bool {
+	if x != nil {
+		return x.NoNewPrivileges
 	}
 	return false
 }
@@ -4684,14 +4693,15 @@ const file_internal_proto_ateletpb_atelet_proto_rawDesc = "" +
 	"\fwakeup_probe\x18\x05 \x01(\v2\x13.atelet.WakeupProbeR\vwakeupProbe\x128\n" +
 	"\rvolume_mounts\x18\x06 \x03(\v2\x13.atelet.VolumeMountR\fvolumeMounts\x12B\n" +
 	"\x10security_context\x18\b \x01(\v2\x17.atelet.SecurityContextR\x0fsecurityContext\x12:\n" +
-	"\tresources\x18\t \x01(\v2\x1c.atelet.ResourceRequirementsR\tresources\"\x90\x02\n" +
+	"\tresources\x18\t \x01(\v2\x1c.atelet.ResourceRequirementsR\tresources\"\xbc\x02\n" +
 	"\x0fSecurityContext\x128\n" +
 	"\fcapabilities\x18\x01 \x01(\v2\x14.atelet.CapabilitiesR\fcapabilities\x12#\n" +
 	"\vrun_as_user\x18\x02 \x01(\x05H\x00R\trunAsUser\x88\x01\x01\x12%\n" +
 	"\frun_as_group\x18\x03 \x01(\x05H\x01R\n" +
 	"runAsGroup\x88\x01\x01\x12/\n" +
 	"\x13supplemental_groups\x18\x04 \x03(\x05R\x12supplementalGroups\x12%\n" +
-	"\x0frun_as_non_root\x18\x05 \x01(\bR\frunAsNonRootB\x0e\n" +
+	"\x0frun_as_non_root\x18\x05 \x01(\bR\frunAsNonRoot\x12*\n" +
+	"\x11no_new_privileges\x18\x06 \x01(\bR\x0fnoNewPrivilegesB\x0e\n" +
 	"\f_run_as_userB\x0f\n" +
 	"\r_run_as_group\"4\n" +
 	"\fCapabilities\x12\x10\n" +

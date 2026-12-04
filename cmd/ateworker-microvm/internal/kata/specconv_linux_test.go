@@ -194,3 +194,12 @@ func TestSpecToAgentPB_ForwardsCwd(t *testing.T) {
 		t.Fatalf("Process.Cwd = %q, want /work", got.GetProcess().GetCwd())
 	}
 }
+
+// The agent sets no_new_privs from the spec it is sent; a dropped flag would
+// leave setuid binaries working in the guest.
+func TestSpecToAgentPB_ForwardsNoNewPrivileges(t *testing.T) {
+	got := SpecToAgentPB(&specs.Spec{Process: &specs.Process{NoNewPrivileges: true}})
+	if !got.GetProcess().GetNoNewPrivileges() {
+		t.Fatal("Process.NoNewPrivileges = false, want true")
+	}
+}

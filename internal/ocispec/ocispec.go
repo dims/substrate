@@ -126,10 +126,11 @@ func Build(o Options) *specs.Spec {
 	containerSpec := container.GetContainerSpec()
 	spec := &specs.Spec{
 		Process: &specs.Process{
-			User: processUser(containerSpec.GetUser()),
-			Args: containerSpec.GetArgs(),
-			Env:  containerSpec.GetEnv(),
-			Cwd:  cmp.Or(containerSpec.GetCwd(), "/"),
+			User:            processUser(containerSpec.GetUser()),
+			Args:            containerSpec.GetArgs(),
+			Env:             containerSpec.GetEnv(),
+			Cwd:             cmp.Or(containerSpec.GetCwd(), "/"),
+			NoNewPrivileges: containerSpec.GetNoNewPrivileges(),
 			Capabilities: &specs.LinuxCapabilities{
 				Bounding:  containerSpec.GetCapabilities(),
 				Effective: containerSpec.GetCapabilities(),

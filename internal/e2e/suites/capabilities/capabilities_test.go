@@ -46,8 +46,9 @@ type capabilitiesResponse struct {
 }
 
 // TestActorCapabilities asserts that an ActorTemplate's
-// securityContext.capabilities is actually in force inside the sandbox, as the
-// kernel reports it — not merely present in the OCI spec atelet writes. atelet
+// securityContext.capabilities and securityContext.noNewPrivileges are
+// actually in force inside the sandbox, as the kernel reports them — not
+// merely present in the OCI spec atelet writes. atelet
 // does not spawn containers, so the spec being right and the sandbox applying
 // it are separate claims; only this test covers the second. It also checks
 // that uid 0 cannot write /proc/sys and, on microVM, that masked files read
@@ -70,6 +71,9 @@ func TestActorCapabilities(t *testing.T) {
 		// want is the exact bounding set, in kernel bit order as the probe
 		// reports it.
 		want []string
+		// wantNoNewPrivs is whether the template sets
+		// securityContext.noNewPrivileges.
+		wantNoNewPrivs bool
 	}{{
 		name:     "no securityContext keeps the default set",
 		template: "caps-default",
@@ -84,9 +88,10 @@ func TestActorCapabilities(t *testing.T) {
 		// The golden bake in deployFixture is what proves port 80 binds without
 		// NET_BIND_SERVICE; this row checks the restored actor still answers
 		// with an empty set.
-		name:     "drop ALL still binds port 80",
-		template: "caps-none",
-		want:     nil,
+		name:           "drop ALL still binds port 80, with no_new_privs set",
+		template:       "caps-none",
+		want:           nil,
+		wantNoNewPrivs: true,
 	}}
 
 	for _, tt := range tests {
@@ -121,9 +126,10 @@ func TestActorCapabilities(t *testing.T) {
 			if len(got.Ambient) != 0 {
 				t.Errorf("ambient = %v, want empty (ambient capabilities are not supported)", got.Ambient)
 			}
-			// Neither runtime sets no_new_privileges; gVisor runs with --allow-suid.
-			if got.NoNewPrivs {
-				t.Error("no_new_privs = 1, want 0")
+			// Neither runtime sets no_new_privileges unless the template asks;
+			// gVisor runs with --allow-suid.
+			if got.NoNewPrivs != tt.wantNoNewPrivs {
+				t.Errorf("no_new_privs = %t, want %t", got.NoNewPrivs, tt.wantNoNewPrivs)
 			}
 
 			// uid 0 must not write /proc/sys. gVisor's procfs makes this file

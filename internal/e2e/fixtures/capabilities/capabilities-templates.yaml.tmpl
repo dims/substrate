@@ -15,9 +15,9 @@
 # The capabilities fixture's ActorTemplates: protojson-shaped
 # ateapi.ActorTemplate documents (NOT the ate.dev/v1 CRD), created
 # through the ate API by e2e.DeploySubstrateFixture. Three templates run the
-# same probe image and differ only in securityContext.capabilities, so the
-# suite can compare what the kernel reports inside the sandbox against what
-# the template asked for.
+# same probe image and differ only in securityContext, so the suite can compare
+# what the kernel reports inside the sandbox against what the template asked
+# for.
 
 # No securityContext: pins the default capability set, so a change to the
 # default is caught here and not only in atelet's unit tests.
@@ -71,7 +71,8 @@ resources:
 ---
 
 # No capabilities at all, and the probe still binds :80: both runtimes lift
-# the privileged-port limit, so the golden bake fails if that regresses.
+# the privileged-port limit, so the golden bake fails if that regresses. It
+# also asks for no_new_privs.
 metadata:
   atespace: ate-e2e${FIXTURE_SUFFIX}
   name: caps-none
@@ -85,6 +86,7 @@ containers:
   securityContext:
     capabilities:
       drop: ["ALL"]
+    noNewPrivileges: true
   wakeupProbe:
     httpGet:
       path: /healthz

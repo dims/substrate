@@ -3493,6 +3493,34 @@ func Validate_SecurityContext(
 		errs = append(errs, fn(fldPath.Child("run_as_non_root"), &obj.RunAsNonRoot, oldVal, oldObj != nil)...)
 	}
 
+	{ // field ateletpb.SecurityContext.NoNewPrivileges
+		fn := func(
+			fldPath *field.Path,
+			obj, oldObj *bool,
+			oldValueCorrelated bool) (errs field.ErrorList) {
+			// don't revalidate unchanged data
+			if oldValueCorrelated && op.Type == operation.Update {
+				if obj == oldObj || (obj != nil && oldObj != nil && *obj == *oldObj) {
+					return nil
+				}
+			}
+			// call field-attached validations
+			earlyReturn := false
+			if e := validate.OptionalValue(ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
+				earlyReturn = true
+			}
+			if earlyReturn {
+				return // do not proceed
+			}
+			return
+		}
+		oldVal := safe.Field(oldObj,
+			func(oldObj *ateletpb.SecurityContext) *bool {
+				return &oldObj.NoNewPrivileges
+			})
+		errs = append(errs, fn(fldPath.Child("no_new_privileges"), &obj.NoNewPrivileges, oldVal, oldObj != nil)...)
+	}
+
 	return errs
 }
 

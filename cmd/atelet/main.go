@@ -2284,12 +2284,13 @@ func (s *Atelet) prepareOCIBundles(
 				return fmt.Errorf("while resolving user for container %q: %w", ctr.GetName(), err)
 			}
 			containerSpecs[i] = &ateworkerpb.ContainerSpec{
-				Args:         args,
-				Env:          resolveActorEnv(&img.Config, envs),
-				Capabilities: resolveCapabilities(ctr.GetSecurityContext().GetCapabilities()),
-				Resources:    toAteworkerResources(ctr.GetResources()),
-				User:         user,
-				Cwd:          cwd,
+				Args:            args,
+				Env:             resolveActorEnv(&img.Config, envs),
+				Capabilities:    resolveCapabilities(ctr.GetSecurityContext().GetCapabilities()),
+				Resources:       toAteworkerResources(ctr.GetResources()),
+				User:            user,
+				Cwd:             cwd,
+				NoNewPrivileges: ctr.GetSecurityContext().GetNoNewPrivileges(),
 			}
 			return nil
 		})

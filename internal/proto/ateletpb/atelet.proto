@@ -893,6 +893,9 @@ message SecurityContext {
   //
   // +k8s:optional
   bool run_as_non_root = 5;
+
+  // +k8s:optional
+  bool no_new_privileges = 6;
 }
 
 // Capabilities adjusts a container's Linux capabilities relative to the default

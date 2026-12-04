@@ -141,6 +141,7 @@ func TestShapers_PreserveProcess(t *testing.T) {
 			opts.Container = proto.Clone(parityOptions.Container).(*ateworkerpb.Container)
 			opts.Container.ContainerSpec.User = &ateworkerpb.ProcessUser{Uid: 65532, Gid: 65534, AdditionalGids: []uint32{44}}
 			opts.Container.ContainerSpec.Cwd = "/work"
+			opts.Container.ContainerSpec.NoNewPrivileges = true
 			spec := Build(opts)
 			if err := tc.shape(spec); err != nil {
 				t.Fatalf("shaping the spec: %v", err)
@@ -151,6 +152,9 @@ func TestShapers_PreserveProcess(t *testing.T) {
 			}
 			if spec.Process.Cwd != "/work" {
 				t.Errorf("Process.Cwd = %q after shaping, want /work", spec.Process.Cwd)
+			}
+			if !spec.Process.NoNewPrivileges {
+				t.Error("Process.NoNewPrivileges = false after shaping, want true")
 			}
 		})
 	}

@@ -1628,7 +1628,7 @@ message Container {
   repeated VolumeMount volume_mounts = 7;
 
   // security_context adjusts the container's security settings. Unset leaves
-  // the default capability set and the image's `USER`.
+  // the default capability set, the image's `USER` and `no_new_privs` off.
   //
   // +k8s:optional
   SecurityContext security_context = 8;
@@ -1686,6 +1686,16 @@ message SecurityContext {
   //
   // +k8s:optional
   bool run_as_non_root = 5;
+
+  // no_new_privileges, if true, starts the container's process with the Linux
+  // `no_new_privs` bit set, like `allowPrivilegeEscalation: false` in
+  // Kubernetes.
+  //
+  // The process and its descendants gain no privileges from setuid or setgid
+  // bits or from file capabilities, and cannot clear the bit.
+  //
+  // +k8s:optional
+  bool no_new_privileges = 6;
 }
 
 // Capabilities adjusts a container's Linux capabilities relative to the

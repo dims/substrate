@@ -204,6 +204,15 @@ func TestBuild_Cwd(t *testing.T) {
 	}
 }
 
+func TestBuild_NoNewPrivileges(t *testing.T) {
+	if !Build(Options{Container: &ateworkerpb.Container{ContainerSpec: &ateworkerpb.ContainerSpec{Args: []string{"/app"}, NoNewPrivileges: true}}}).Process.NoNewPrivileges {
+		t.Error("Process.NoNewPrivileges = false, want true")
+	}
+	if Build(Options{Container: &ateworkerpb.Container{ContainerSpec: &ateworkerpb.ContainerSpec{Args: []string{"/app"}}}}).Process.NoNewPrivileges {
+		t.Error("Process.NoNewPrivileges = true, want false")
+	}
+}
+
 // A container that declares no capabilities gets none.
 func TestBuild_NoCapabilities(t *testing.T) {
 	spec := Build(Options{Container: &ateworkerpb.Container{ContainerSpec: &ateworkerpb.ContainerSpec{Args: []string{"/app"}}}})
