@@ -329,6 +329,7 @@ func runLocalSnapshotGC(t *testing.T, fidelity ateletpb.SnapshotFidelity, useDir
 		systemInfoVolumes: newSystemInfoVolumeRefresher(nil, nil),
 		snapshots:         snapshottracker.New(t.Context(), nil, clock.RealClock{}),
 		checkpointTimeout: defaultCheckpointTimeout,
+		terminateTimeout:  defaultTerminateTimeout,
 	}
 	sandboxRec := testSandboxRecord(release)
 	spec := &ateletpb.WorkloadSpec{
@@ -1384,6 +1385,7 @@ func TestTerminateReclaimsStateWithoutALiveSandbox(t *testing.T) {
 				sandboxAssetCache: newTestAssetCache(t),
 				systemInfoVolumes: newSystemInfoVolumeRefresher(nil, nil),
 				snapshots:         snapshottracker.New(t.Context(), nil, clock.RealClock{}),
+				terminateTimeout:  defaultTerminateTimeout,
 			}
 			tt.setup(t, s)
 			if _, err := s.Terminate(ctx, &ateletpb.TerminateRequest{
@@ -1527,6 +1529,67 @@ func TestTerminateWorkerFailurePreservesState(t *testing.T) {
 	if _, err := os.Stat(snapshotFile); err != nil {
 		t.Errorf("local snapshot removed after failed TerminateWorkload: %v", err)
 	}
+}
+
+// TestTerminateFinishesWhenCallerCancels checks that a Terminate whose caller
+// gives up during the worker's teardown still finishes it and reclaims the
+// actor's node state, and that terminateTimeout bounds a Terminate whose caller
+// sets no deadline.
+func TestTerminateFinishesWhenCallerCancels(t *testing.T) {
+	request := func(a *pluginActor) *ateletpb.TerminateRequest {
+		return &ateletpb.TerminateRequest{
+			Atespace:              "ate-demo",
+			ActorName:             "counter",
+			ActorUid:              pluginActorUID,
+			ActorTemplateAtespace: "default",
+			ActorTemplateName:     "counter",
+			WorkerPodUid:          pluginWorkerPodUID,
+			Spec:                  a.spec,
+		}
+	}
+
+	t.Run("caller cancels", func(t *testing.T) {
+		a := runPluginActor(t)
+		started := make(chan struct{})
+		release := make(chan struct{})
+		a.worker.onTerminate = func() error {
+			close(started)
+			<-release
+			return nil
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			_, err := a.s.Terminate(ctx, request(a))
+			done <- err
+		}()
+		<-started
+		cancel()
+		close(release)
+
+		if err := <-done; err != nil {
+			t.Fatalf("Terminate: %v", err)
+		}
+		assertDirGone(t, "actor dir", ateletpath.ActorPath(pluginActorUID))
+	})
+
+	t.Run("bounded by terminateTimeout", func(t *testing.T) {
+		a := runPluginActor(t)
+		a.s.terminateTimeout = 10 * time.Millisecond
+		release := make(chan struct{})
+		defer close(release)
+		a.worker.onTerminate = func() error {
+			<-release
+			return nil
+		}
+
+		_, err := a.s.Terminate(t.Context(), request(a))
+		if !errors.Is(err, context.DeadlineExceeded) && status.Code(err) != codes.DeadlineExceeded {
+			t.Fatalf("Terminate err = %v, want DeadlineExceeded", err)
+		}
+	})
 }
 
 // pluginActorUID is the actor runPluginActor runs.

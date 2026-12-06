@@ -63,6 +63,7 @@ func newPluginHerder(t *testing.T, store objectstorage.ObjectStorage) *Atelet {
 		sandboxAssetCache:  newTestAssetCache(t),
 		runtimes:           newRuntimeIndex(),
 		checkpointTimeout:  defaultCheckpointTimeout,
+		terminateTimeout:   defaultTerminateTimeout,
 	}
 }
 
