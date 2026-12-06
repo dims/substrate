@@ -764,12 +764,19 @@ type Atelet struct {
 	bootID string
 	// checkpointTimeout is defaultCheckpointTimeout. Shortened in tests.
 	checkpointTimeout time.Duration
+	// terminateTimeout is defaultTerminateTimeout. Shortened in tests.
+	terminateTimeout time.Duration
 }
 
 // defaultCheckpointTimeout bounds a Checkpoint once it detaches from the
 // caller's context, so a hung worker or object-store upload cannot hold the
 // actor's lock forever.
 const defaultCheckpointTimeout = 5 * time.Minute
+
+// defaultTerminateTimeout bounds a Terminate once it detaches from the
+// caller's context, so a hung worker or unmount cannot hold the actor's lock
+// forever.
+const defaultTerminateTimeout = 5 * time.Minute
 
 var _ ateletpb.AteletServer = (*Atelet)(nil)
 
@@ -821,6 +828,7 @@ func NewService(
 		workerActorJWTs:       newWorkerActorJWTs(workers),
 		bootID:                bootID,
 		checkpointTimeout:     defaultCheckpointTimeout,
+		terminateTimeout:      defaultTerminateTimeout,
 	}
 	return wms
 }
@@ -2064,7 +2072,19 @@ func (s *Atelet) Terminate(ctx context.Context, req *ateletpb.TerminateRequest) 
 	endTerminate := s.snapshots.BeginTerminate(actorUID)
 	defer endTerminate()
 
-	if err := s.terminateWorkloadOnWorker(ctx, req, actorRef, actorUID); err != nil {
+	// Detach from caller cancellation once the terminate is underway, so a
+	// caller timeout does not abandon the worker's teardown partway and skip
+	// the node cleanup below; a retry waits on lockActor for this attempt to
+	// finish. Keep the later of the caller's deadline and terminateTimeout, as
+	// Checkpoint does.
+	deadline := time.Now().Add(s.terminateTimeout)
+	if d, ok := ctx.Deadline(); ok && d.After(deadline) {
+		deadline = d
+	}
+	opCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	defer cancel()
+
+	if err := s.terminateWorkloadOnWorker(opCtx, req, actorRef, actorUID); err != nil {
 		return nil, err
 	}
 
@@ -2072,7 +2092,7 @@ func (s *Atelet) Terminate(ctx context.Context, req *ateletpb.TerminateRequest) 
 	s.systemInfoVolumes.Deregister(actorUID)
 
 	// Unmount external volumes
-	if err := s.unmountExternalVolumes(ctx, actorUID, req.GetSpec().GetVolumes()); err != nil {
+	if err := s.unmountExternalVolumes(opCtx, actorUID, req.GetSpec().GetVolumes()); err != nil {
 		return nil, fmt.Errorf("failed to unmount external volumes during terminate (actor: %s, actorUID: %s): %w", actorRef, actorUID, err)
 	}
 
@@ -2086,7 +2106,7 @@ func (s *Atelet) Terminate(ctx context.Context, req *ateletpb.TerminateRequest) 
 	if err := s.snapshots.Forget(actorUID); err != nil {
 		return nil, fmt.Errorf("failed to delete snapshot state during terminate (actor: %s, actorUID: %s): %w", actorRef, actorUID, err)
 	}
-	if err := snapshottracker.PruneLocalCheckpoints(ctx, actorUID); err != nil {
+	if err := snapshottracker.PruneLocalCheckpoints(opCtx, actorUID); err != nil {
 		return nil, fmt.Errorf("failed to prune local checkpoints during terminate (actor: %s, actorUID: %s): %w", actorRef, actorUID, err)
 	}
 
