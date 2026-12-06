@@ -2067,9 +2067,9 @@ func (s *Atelet) Terminate(ctx context.Context, req *ateletpb.TerminateRequest) 
 	defer endTerminate()
 
 	// Detach from caller cancellation once the terminate is underway, so a
-	// caller timeout does not abandon the worker's teardown partway and skip
-	// the node cleanup below; a retry waits on lockActor for this attempt to
-	// finish. Keep the later of the caller's deadline and terminateTimeout, as
+	// caller timeout does not end the wait for the worker and skip the node
+	// cleanup below; a retry waits on lockActor for this attempt to finish.
+	// Keep the later of the caller's deadline and terminateTimeout, as
 	// Checkpoint does.
 	deadline := time.Now().Add(s.terminateTimeout)
 	if d, ok := ctx.Deadline(); ok && d.After(deadline) {

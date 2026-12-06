@@ -1258,6 +1258,7 @@ func TestTerminateWithoutWorkerPodUID(t *testing.T) {
 		sandboxAssetCache: newTestAssetCache(t),
 		systemInfoVolumes: newSystemInfoVolumeRefresher(nil, nil),
 		snapshots:         snapshottracker.New(t.Context(), nil, clock.RealClock{}),
+		terminateTimeout:  defaultTerminateTimeout,
 	}
 	spec := &ateletpb.WorkloadSpec{
 		Containers: []*ateletpb.Container{{Name: "app", Image: "example.com/app@sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}},
@@ -1533,8 +1534,8 @@ func TestTerminateWorkerFailurePreservesState(t *testing.T) {
 
 // TestTerminateFinishesWhenCallerCancels checks that a Terminate whose caller
 // gives up during the worker's teardown still finishes it and reclaims the
-// actor's node state, and that terminateTimeout bounds a Terminate whose caller
-// sets no deadline.
+// actor's node state, that a retry then succeeds, and that terminateTimeout
+// bounds a Terminate whose caller sets no deadline.
 func TestTerminateFinishesWhenCallerCancels(t *testing.T) {
 	request := func(a *pluginActor) *ateletpb.TerminateRequest {
 		return &ateletpb.TerminateRequest{
@@ -1565,7 +1566,11 @@ func TestTerminateFinishesWhenCallerCancels(t *testing.T) {
 			_, err := a.s.Terminate(ctx, request(a))
 			done <- err
 		}()
-		<-started
+		select {
+		case <-started:
+		case err := <-done:
+			t.Fatalf("Terminate returned before reaching worker: %v", err)
+		}
 		cancel()
 		close(release)
 
@@ -1573,19 +1578,34 @@ func TestTerminateFinishesWhenCallerCancels(t *testing.T) {
 			t.Fatalf("Terminate: %v", err)
 		}
 		assertDirGone(t, "actor dir", ateletpath.ActorPath(pluginActorUID))
+		if _, err := a.s.Terminate(t.Context(), request(a)); err != nil {
+			t.Fatalf("retried Terminate: %v", err)
+		}
 	})
 
 	t.Run("bounded by terminateTimeout", func(t *testing.T) {
 		a := runPluginActor(t)
-		a.s.terminateTimeout = 10 * time.Millisecond
+		a.s.terminateTimeout = 100 * time.Millisecond
+		started := make(chan struct{})
 		release := make(chan struct{})
 		defer close(release)
 		a.worker.onTerminate = func() error {
+			close(started)
 			<-release
 			return nil
 		}
 
-		_, err := a.s.Terminate(t.Context(), request(a))
+		done := make(chan error, 1)
+		go func() {
+			_, err := a.s.Terminate(t.Context(), request(a))
+			done <- err
+		}()
+		select {
+		case <-started:
+		case err := <-done:
+			t.Fatalf("Terminate returned before reaching worker: %v", err)
+		}
+		err := <-done
 		if !errors.Is(err, context.DeadlineExceeded) && status.Code(err) != codes.DeadlineExceeded {
 			t.Fatalf("Terminate err = %v, want DeadlineExceeded", err)
 		}
