@@ -447,9 +447,9 @@ kubectl ate logs actor my-actor -a <atespace>
 # reassignments, so the same actor stays queryable as it teleports between pods.
 kubectl ate logs actor my-actor -a <atespace> -f
 
-# With --until-stopped, a follow exits with status 0 when the actor stops
-# running on its worker: it is suspended, crashed, deleted, recreated, or
-# resumed on another worker.
+# With --until-stopped, a follow exits with status 0 when the actor that it
+# streams stops running: it is suspended, crashed, deleted or recreated.
+# Before the first stream it waits, as -f does, for the actor to run.
 kubectl ate logs actor my-actor -a <atespace> -f --until-stopped
 
 # Show only one container's logs with -c/--container.

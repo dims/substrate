@@ -433,6 +433,12 @@ func TestCLIUsageErrorsGoToStderrWithUsage(t *testing.T) {
 			wantUsageLine: "kubectl-ate logs actor <actor-name> [flags]",
 		},
 		{
+			name:          "logs actor --until-stopped without --follow",
+			args:          []string{"logs", "actor", "my-actor", "-a", "space-1", "--until-stopped"},
+			wantErrorLine: "Error: --until-stopped requires --follow",
+			wantUsageLine: "kubectl-ate logs actor <actor-name> [flags]",
+		},
+		{
 			name:          "update actor without --template or --worker-selector",
 			args:          []string{"update", "actor", "my-actor", "-a", "space-1"},
 			wantErrorLine: "Error: at least one of --template or --worker-selector is required",

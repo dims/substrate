@@ -481,6 +481,10 @@ func (r *LogsActorRunner) runFollow(ctx context.Context) error {
 	var lastSeenTime time.Time
 	// lastUID is the UID of the actor the last stream was filtered for.
 	var lastUID string
+	// lastActivation is that actor's activation on lastWorkerPod. streamed is
+	// set once a stream has opened.
+	var lastActivation string
+	var streamed bool
 	var waitingLogged bool
 	var lastWaitingState ateapi.ActorState
 
@@ -492,7 +496,7 @@ func (r *LogsActorRunner) runFollow(ctx context.Context) error {
 		}
 
 		actor, err := r.apiClient.GetActor(ctx, &ateapi.GetActorRequest{Actor: r.actorRef.ToObjectRef()})
-		if r.untilStopped && lastWorkerPod != "" && actorLeft(actor, err, lastWorkerPod, lastUID) {
+		if streamed && r.untilStopped && r.actorLeft(actor, err, lastWorkerPod, lastUID, lastActivation) {
 			return nil
 		}
 		if err != nil {
@@ -528,6 +532,7 @@ func (r *LogsActorRunner) runFollow(ctx context.Context) error {
 		waitingLogged = false
 
 		uid := actor.GetMetadata().GetUid()
+		lastActivation = actor.GetStatus().GetWorkerAssignment().GetActorActivationUid()
 		filter := r.filter
 		filter.uid = uid
 		if uid != lastUID {
@@ -571,9 +576,11 @@ func (r *LogsActorRunner) runFollow(ctx context.Context) error {
 			}
 		}
 
+		streamed = true
+
 		var wg sync.WaitGroup
 		var left bool
-		r.startMigrationMonitor(streamCtx, streamCancel, &wg, podName, uid, &left)
+		r.startMigrationMonitor(streamCtx, streamCancel, &wg, podName, uid, lastActivation, &left)
 
 		scanner := bufio.NewScanner(stream)
 		buf := make([]byte, 0, 64*1024)
@@ -631,6 +638,7 @@ func (r *LogsActorRunner) startMigrationMonitor(
 	wg *sync.WaitGroup,
 	currentPod string,
 	currentUID string,
+	currentActivation string,
 	left *bool,
 ) {
 	wg.Add(1)
@@ -644,13 +652,12 @@ func (r *LogsActorRunner) startMigrationMonitor(
 				return
 			case <-ticker.C:
 				act, err := r.apiClient.GetActor(ctx, &ateapi.GetActorRequest{Actor: r.actorRef.ToObjectRef()})
-				if !actorLeft(act, err, currentPod, currentUID) {
+				if !r.actorLeft(act, err, currentPod, currentUID, currentActivation) {
 					if err != nil && ctx.Err() == nil {
 						vlogf(r.stderr, vBasic, "Migration monitor failed to get actor %s: %v", r.actorRef, err)
 					}
 					continue
 				}
-				// Cancel stream context to reconnect.
 				vlogf(r.stderr, vBasic, "Actor %s left pod %s or was recreated (state=%s, pod=%s, uid=%s); closing current log stream",
 					r.actorRef, currentPod, act.GetStatus().GetState(), act.GetStatus().GetWorkerAssignment().GetWorkerPod(), act.GetMetadata().GetUid())
 				*left = true
@@ -662,15 +669,19 @@ func (r *LogsActorRunner) startMigrationMonitor(
 }
 
 // actorLeft reports whether the actor with uid no longer runs on pod: it is
-// suspended, on another pod, deleted, or replaced by a new actor with the
-// same name. err is the error of the GetActor call that returned actor.
-func actorLeft(actor *ateapi.Actor, err error, pod, uid string) bool {
+// suspended, on another pod, or replaced by a new actor with the same name.
+// With untilStopped, a deleted actor and a new activation also count. A new
+// activation shows a suspend and a resume between two calls. err is the error
+// of the GetActor call that returned actor.
+func (r *LogsActorRunner) actorLeft(actor *ateapi.Actor, err error, pod, uid, activation string) bool {
 	if err != nil {
-		return status.Code(err) == codes.NotFound
+		return r.untilStopped && status.Code(err) == codes.NotFound
 	}
+	assignment := actor.GetStatus().GetWorkerAssignment()
 	return actor.GetStatus().GetState() != ateapi.ActorState_ACTOR_STATE_RUNNING ||
-		actor.GetStatus().GetWorkerAssignment().GetWorkerPod() != pod ||
-		actor.GetMetadata().GetUid() != uid
+		assignment.GetWorkerPod() != pod ||
+		actor.GetMetadata().GetUid() != uid ||
+		r.untilStopped && assignment.GetActorActivationUid() != activation
 }
 
 // splitKubeletTimestamp splits the timestamp the kubelet prefixes to a log

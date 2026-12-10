@@ -1350,16 +1350,21 @@ func TestLogsActorRunner_Run_Follow_ActorSuspendedMidStream(t *testing.T) {
 }
 
 // A follow with untilStopped ends when the actor that it streams stops
-// running. A follow without it ends when the actor is deleted.
+// running. A follow without it stays on a deleted actor's worker.
 func TestLogsActorRunner_Run_Follow_ActorLeft(t *testing.T) {
 	meta := &ateapi.ResourceMetadata{Name: "act-1", Uid: "uid-1"}
-	running := &ateapi.Actor{
-		Metadata: meta,
-		Status: &ateapi.ActorStatus{
-			State:            ateapi.ActorState_ACTOR_STATE_RUNNING,
-			WorkerAssignment: &ateapi.WorkerAssignment{WorkerPod: "pod-1", WorkerNamespace: "ns"},
-		},
+	runningAs := func(meta *ateapi.ResourceMetadata, activation string) *ateapi.Actor {
+		return &ateapi.Actor{
+			Metadata: meta,
+			Status: &ateapi.ActorStatus{
+				State:            ateapi.ActorState_ACTOR_STATE_RUNNING,
+				WorkerAssignment: &ateapi.WorkerAssignment{WorkerPod: "pod-1", WorkerNamespace: "ns", ActorActivationUid: activation},
+			},
+		}
 	}
+	running := runningAs(meta, "activation-1")
+	resumed := runningAs(meta, "activation-2")
+	recreated := runningAs(&ateapi.ResourceMetadata{Name: "act-1", Uid: "uid-2"}, "activation-1")
 	suspended := &ateapi.Actor{Metadata: meta, Status: &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED}}
 	crashed := &ateapi.Actor{Metadata: meta, Status: &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_CRASHED}}
 	const line = `{"time":"2026-05-16T01:03:38Z","level":"info","msg":"before the actor left","logging.googleapis.com/labels":{"ate.atespace":"space-1","ate.actor.name":"act-1","ate.actor.uid":"uid-1"}}`
@@ -1373,7 +1378,12 @@ func TestLogsActorRunner_Run_Follow_ActorLeft(t *testing.T) {
 		// streamEnds ends the worker's stream after its first line, and keeps
 		// the migration monitor idle, so only the follow loop sees the actor.
 		streamEnds bool
-		wantErr    string
+		// firstStreamFails fails the first StreamLogs call. The actor is then
+		// suspended for one GetActor call.
+		firstStreamFails bool
+		// wantReconnect is set when the follow must open a second stream,
+		// which cancels it.
+		wantReconnect bool
 	}{
 		{
 			name:         "suspended, then running again on the same worker",
@@ -1392,9 +1402,20 @@ func TestLogsActorRunner_Run_Follow_ActorLeft(t *testing.T) {
 			streamEnds:   true,
 		},
 		{
-			name:    "deleted, without untilStopped",
-			later:   []*ateapi.Actor{nil},
-			wantErr: "actor space-1/act-1 not found",
+			name:         "suspended and resumed on the same worker between two polls",
+			untilStopped: true,
+			later:        []*ateapi.Actor{resumed},
+		},
+		{
+			name:             "suspended before a stream opened",
+			untilStopped:     true,
+			later:            []*ateapi.Actor{suspended},
+			firstStreamFails: true,
+		},
+		{
+			name:          "deleted and recreated, without untilStopped",
+			later:         []*ateapi.Actor{nil, nil, recreated},
+			wantReconnect: true,
 		},
 	}
 	for _, tc := range tests {
@@ -1404,13 +1425,17 @@ func TestLogsActorRunner_Run_Follow_ActorLeft(t *testing.T) {
 			defer cancel()
 
 			var mu sync.Mutex
-			var lineRead bool
+			var lineRead, streamFailed, wasSuspended bool
 			var laterCalls, streams int
 			mockAPI := &mockAteAPIClient{
 				GetActorFunc: func(ctx context.Context, in *ateapi.GetActorRequest, opts ...grpc.CallOption) (*ateapi.Actor, error) {
 					mu.Lock()
 					defer mu.Unlock()
 					if !lineRead {
+						if streamFailed && !wasSuspended {
+							wasSuspended = true
+							return suspended, nil
+						}
 						return running, nil
 					}
 					laterCalls++
@@ -1428,6 +1453,10 @@ func TestLogsActorRunner_Run_Follow_ActorLeft(t *testing.T) {
 				StreamLogsFunc: func(streamCtx context.Context, ns, name string, opts *corev1.PodLogOptions) (io.ReadCloser, error) {
 					mu.Lock()
 					defer mu.Unlock()
+					if tc.firstStreamFails && !streamFailed {
+						streamFailed = true
+						return nil, errors.New("no stream")
+					}
 					streams++
 					if streams > 1 {
 						cancel()
@@ -1469,30 +1498,22 @@ func TestLogsActorRunner_Run_Follow_ActorLeft(t *testing.T) {
 			}
 
 			err := runner.Run(ctx)
-			switch {
-			case tc.wantErr == "" && err != nil:
+			wantStreams := 1
+			if tc.wantReconnect {
+				wantStreams = 2
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("Run: %v, want %v", err, context.Canceled)
+				}
+			} else if err != nil {
 				t.Fatalf("Run: %v, want no error", err)
-			case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
-				t.Fatalf("Run: %v, want an error that contains %q", err, tc.wantErr)
 			}
 			if got := stdout.String(); !strings.Contains(got, "before the actor left") {
 				t.Errorf("stdout = %q, want the line of the stream", got)
 			}
-			if streams != 1 {
-				t.Errorf("streams = %d, want 1", streams)
+			if streams != wantStreams {
+				t.Errorf("streams = %d, want %d", streams, wantStreams)
 			}
 		})
-	}
-}
-
-func TestLogsActorUntilStoppedRequiresFollow(t *testing.T) {
-	logsActorUntilStoppedFlag = true
-	t.Cleanup(func() { logsActorUntilStoppedFlag = false })
-
-	err := runLogsActor(logsActorsCmd, []string{"act-1"})
-	var uerr *usageError
-	if !errors.As(err, &uerr) {
-		t.Fatalf("runLogsActor: %v, want a usage error", err)
 	}
 }
 
