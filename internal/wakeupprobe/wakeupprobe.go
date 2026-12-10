@@ -87,7 +87,8 @@ func WaitAll(ctx context.Context, containers []*ateworkerpb.Container, actorIP s
 }
 
 // Wait polls the configured HTTP endpoint through dial until it returns 200,
-// the context is cancelled, or the overall deadline is exceeded.
+// the context is cancelled, or the overall deadline is exceeded. The error of
+// a cancelled wait wraps the context's cause.
 func Wait(ctx context.Context, containerName string, probe *ateworkerpb.WakeupProbe, actorIP string, dial DialFunc) error {
 	url, err := URL(probe, actorIP)
 	if err != nil {
@@ -109,9 +110,9 @@ func Wait(ctx context.Context, containerName string, probe *ateworkerpb.WakeupPr
 	attempts := 0
 	var lastErr error
 	for {
-		if err := ctx.Err(); err != nil {
+		if ctx.Err() != nil {
 			return fmt.Errorf("wakeup probe cancelled for %q after %s (%d attempts, last error: %v): %w",
-				containerName, time.Since(start), attempts, lastErr, err)
+				containerName, time.Since(start), attempts, lastErr, context.Cause(ctx))
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("wakeup probe for %q never returned 200 within %s (%d attempts, last error: %v)",

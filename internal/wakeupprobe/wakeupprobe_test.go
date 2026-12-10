@@ -16,6 +16,7 @@ package wakeupprobe
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -163,6 +164,20 @@ func TestWait_ContextCancellation(t *testing.T) {
 	err := Wait(ctx, "main", probe, "127.0.0.1", nil)
 	if err == nil {
 		t.Fatalf("Wait returned nil, expected cancellation error")
+	}
+}
+
+func TestWaitAll_ReportsCancelCause(t *testing.T) {
+	containers := []*ateworkerpb.Container{{
+		Name:        "main",
+		WakeupProbe: &ateworkerpb.WakeupProbe{HttpGet: &ateworkerpb.HttpGetAction{Path: "/readyz", Port: 1}, TimeoutSeconds: 60},
+	}}
+	cause := errors.New("container exited")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(cause)
+
+	if err := WaitAll(ctx, containers, "127.0.0.1", nil); !errors.Is(err, cause) {
+		t.Fatalf("WaitAll error = %v, want it to wrap %v", err, cause)
 	}
 }
 

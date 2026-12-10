@@ -19,6 +19,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"sync"
@@ -30,6 +31,7 @@ import (
 	"go.ate.dev/substrate/cmd/ateworker-microvm/internal/kata"
 	"go.ate.dev/substrate/internal/actorlog"
 	"go.ate.dev/substrate/internal/ateattr"
+	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/resources"
 )
 
@@ -39,25 +41,42 @@ type processWaiter interface {
 	WaitProcess(ctx context.Context, containerID, execID string) (int32, error)
 }
 
+// wakeupContext returns the context for the wait on the actor's wakeup probes,
+// and the function that the exit watch calls for each container exit. The exit
+// of a container with a wakeup probe cancels the context, because that probe
+// cannot pass. stop releases the context.
+func wakeupContext(ctx context.Context, containers []*ateworkerpb.Container) (_ context.Context, exited func(name string, code int32), stop func()) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	exited = func(name string, code int32) {
+		for _, c := range containers {
+			if c.GetName() == name && c.GetWakeupProbe() != nil {
+				cancel(fmt.Errorf("container %q exited with code %d", name, code))
+			}
+		}
+	}
+	return ctx, exited, func() { cancel(nil) }
+}
+
 // watchContainer forwards the container's stdout and stderr to the pod's log
-// through the actor logger, and logs the container's exit if it exits while
-// the microVM stays up.
+// through the actor logger. If the container exits while the microVM stays up,
+// it logs the exit and passes it to exited.
 //
 // The calls on ac have no deadline, so they outlive the RPC that started them.
 // They end when the container has exited and its output has ended, or when ac
 // is closed (by teardownActor, or on a failed boot or restore). Close waits
 // for them.
-func (s *AteWorkerService) watchContainer(ac *agentConn, a resources.ActorAttribution, containerID, containerName string) {
+func (s *AteWorkerService) watchContainer(ac *agentConn, a resources.ActorAttribution, containerID, containerName string, exited func(name string, code int32)) {
 	ctx := context.Background()
 	stdout := kata.NewStdioReader(ctx, ac.AgentClient, containerID, containerID, false)
 	stderr := kata.NewStdioReader(ctx, ac.AgentClient, containerID, containerID, true)
-	s.watchStreams(&ac.logWG, stdout, stderr, ac, a, containerID, containerName)
+	s.watchStreams(&ac.logWG, stdout, stderr, ac, a, containerID, containerName, exited)
 }
 
-// watchStreams forwards the container's two output streams, and logs the
-// container's exit after both end. The streams end when the container's
-// processes have closed them or exited. wg counts the two goroutines.
-func (s *AteWorkerService) watchStreams(wg *sync.WaitGroup, stdout, stderr io.Reader, agent processWaiter, a resources.ActorAttribution, containerID, containerName string) {
+// watchStreams forwards the container's two output streams. After both end, it
+// logs the container's exit and passes it to exited. The streams end when the
+// container's processes have closed them or exited. wg counts the two
+// goroutines.
+func (s *AteWorkerService) watchStreams(wg *sync.WaitGroup, stdout, stderr io.Reader, agent processWaiter, a resources.ActorAttribution, containerID, containerName string, exited func(name string, code int32)) {
 	stderrEnded := make(chan struct{})
 	wg.Go(func() {
 		defer close(stderrEnded)
@@ -66,15 +85,18 @@ func (s *AteWorkerService) watchStreams(wg *sync.WaitGroup, stdout, stderr io.Re
 	wg.Go(func() {
 		s.actorLogger.WrapContainerLogs(stdout, a, containerName, ateattr.LogIostreamStdout)
 		<-stderrEnded
-		s.logContainerExit(agent, a, containerID, containerName)
+		if code, ok := s.logContainerExit(agent, a, containerID, containerName); ok {
+			exited(containerName, code)
+		}
 	})
 }
 
-// logContainerExit logs the container's exit. Call it after the container's
-// output ends: the guest agent drops the output that is still in the pipes
-// when a wait collects the exit, so a wait that is in progress at the exit
-// cuts the container's last lines.
-func (s *AteWorkerService) logContainerExit(agent processWaiter, a resources.ActorAttribution, containerID, containerName string) {
+// logContainerExit logs the container's exit and returns its code. ok is false
+// when it logged no exit. Call it after the container's output ends: the guest
+// agent drops the output that is still in the pipes when a wait collects the
+// exit, so a wait that is in progress at the exit cuts the container's last
+// lines.
+func (s *AteWorkerService) logContainerExit(agent processWaiter, a resources.ActorAttribution, containerID, containerName string) (code int32, ok bool) {
 	// The agent keeps the exit status until a wait collects it, so this
 	// returns at once for a process that exited. It blocks for a container
 	// that closed its own stdout and stderr and still runs.
@@ -83,21 +105,22 @@ func (s *AteWorkerService) logContainerExit(agent processWaiter, a resources.Act
 	case err == nil:
 	case errors.Is(err, ttrpc.ErrClosed):
 		// A teardown, or the microVM died, which watchVM reports.
-		return
+		return 0, false
 	case status.Code(err) == codes.NotFound:
 		// An earlier wait collected the exit: this watch before a suspend,
 		// or the graceful shutdown.
-		return
+		return 0, false
 	default:
 		slog.LogAttrs(context.Background(), slog.LevelWarn, "Cannot tell if the container exited",
 			append(ateattr.ActorLogAttrs(a), slog.String("container", containerName), slog.Any("err", err))...)
-		return
+		return 0, false
 	}
 	// A wait that succeeds is an exit of the container itself. A suspend or a
 	// terminate sends no signal into the guest: it closes the connection,
 	// which fails the wait. Only the graceful shutdown stops the workloads.
 	if s.shuttingDown.Load() {
-		return
+		return 0, false
 	}
 	s.actorLogger.EmitContainerExit(a, actorlog.ContainerExit{Container: containerName, ExitCode: &code})
+	return code, true
 }

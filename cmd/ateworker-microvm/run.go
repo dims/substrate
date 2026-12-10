@@ -605,14 +605,17 @@ func (s *AteWorkerService) coldBootActor(ctx context.Context, p actorBootParams)
 	}()
 
 	attribution := p.actorAttribution()
+	probeCtx, containerExited, stopProbe := wakeupContext(ctx, containers)
+	defer stopProbe()
 	// Post-boot kata-agent setup: sandbox, guest networking, start each container.
-	if err := s.startActorContainers(ctx, ac, attribution, vsockPath, ctrs); err != nil {
+	if err := s.startActorContainers(ctx, ac, attribution, vsockPath, ctrs, containerExited); err != nil {
 		return err
 	}
 	tContainers := time.Now()
 
-	// Block until every wakeup-probe-enabled container reports 200.
-	if err := wakeupprobe.WaitAll(ctx, containers, actornet.ActorVethIP, wakeupprobe.DialFunc(s.sandboxDialer(actorUID))); err != nil {
+	// Block until every wakeup-probe-enabled container reports 200, or one of
+	// them exits.
+	if err := wakeupprobe.WaitAll(probeCtx, containers, actornet.ActorVethIP, wakeupprobe.DialFunc(s.sandboxDialer(actorUID))); err != nil {
 		return fmt.Errorf("while waiting for container wakeup probe: %w", err)
 	}
 
@@ -845,7 +848,8 @@ func buildFsConfigs(id string) []ch.FsConfig {
 // does at boot: establish the sandbox once (mounting the kataShared virtio-fs base),
 // configure guest networking (eth0 IP/MAC/MTU + routes) once, then start each
 // container on its own overlay rootfs. On failure it dumps guest diagnostics.
-func (s *AteWorkerService) startActorContainers(ctx context.Context, ac *agentConn, attribution resources.ActorAttribution, vsockPath string, ctrs []actorContainer) error {
+// exited takes each container exit (see watchContainer).
+func (s *AteWorkerService) startActorContainers(ctx context.Context, ac *agentConn, attribution resources.ActorAttribution, vsockPath string, ctrs []actorContainer, exited func(name string, code int32)) error {
 	id := attribution.UID
 	// Establish the agent sandbox + the kataShared virtio-fs mount (every
 	// container's merged rootfs, durable volumes, CSI volumes, and system-info
@@ -878,7 +882,7 @@ func (s *AteWorkerService) startActorContainers(ctx context.Context, ac *agentCo
 	tNetwork := time.Now()
 
 	for _, c := range ctrs {
-		if err := s.startRootfsContainer(ctx, ac, attribution, vsockPath, c); err != nil {
+		if err := s.startRootfsContainer(ctx, ac, attribution, vsockPath, c, exited); err != nil {
 			return err
 		}
 	}
@@ -896,7 +900,7 @@ func (s *AteWorkerService) startActorContainers(ctx context.Context, ac *agentCo
 // dumps the guest's view of the shared tree.
 //
 // Its spec binds every declared volume at its mount path.
-func (s *AteWorkerService) startRootfsContainer(ctx context.Context, ac *agentConn, attribution resources.ActorAttribution, vsockPath string, c actorContainer) error {
+func (s *AteWorkerService) startRootfsContainer(ctx context.Context, ac *agentConn, attribution resources.ActorAttribution, vsockPath string, c actorContainer, exited func(name string, code int32)) error {
 	cCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	err := ac.StartRootfsContainer(cCtx, c.id, c.spec)
 	cancel()
@@ -910,7 +914,7 @@ func (s *AteWorkerService) startRootfsContainer(ctx context.Context, ac *agentCo
 		}
 		return fmt.Errorf("while starting rootfs container %q: %w", c.name, err)
 	}
-	s.watchContainer(ac, attribution, c.id, c.name)
+	s.watchContainer(ac, attribution, c.id, c.name, exited)
 	return nil
 }
 

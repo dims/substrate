@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,6 +41,8 @@ import (
 	"go.ate.dev/substrate/internal/actorlog"
 	"go.ate.dev/substrate/internal/ateattr"
 	"go.ate.dev/substrate/internal/ateworker/actornet"
+	"go.ate.dev/substrate/internal/proto/ateworkerpb"
+	"go.ate.dev/substrate/internal/wakeupprobe"
 )
 
 // fakeWaiter is a guest process that exited with code, or a wait that fails
@@ -57,6 +60,9 @@ func (f *fakeWaiter) WaitProcess(_ context.Context, containerID, execID string) 
 	f.waits.Add(1)
 	return f.code, f.err
 }
+
+// noExit is the exit hand-off of a test that reads no container exit.
+func noExit(string, int32) {}
 
 // lockedBuffer is the actor log of a test. The two forwarders and the exit
 // record write to it from different goroutines.
@@ -162,7 +168,10 @@ func TestWatchStreams(t *testing.T) {
 		stdout, stdoutW := io.Pipe()
 		stderr, stderrW := io.Pipe()
 		var wg sync.WaitGroup
-		s.watchStreams(&wg, stdout, stderr, agent, testActor, "ctr-id", "app")
+		var exited []string
+		s.watchStreams(&wg, stdout, stderr, agent, testActor, "ctr-id", "app", func(name string, code int32) {
+			exited = append(exited, fmt.Sprintf("%s=%d", name, code))
+		})
 
 		go func() {
 			_, _ = io.WriteString(stdoutW, "last stdout line")
@@ -194,7 +203,31 @@ func TestWatchStreams(t *testing.T) {
 		if got := agent.waits.Load(); got != 1 {
 			t.Errorf("waits = %d, want 1", got)
 		}
+		if want := []string{"app=3"}; !slices.Equal(exited, want) {
+			t.Errorf("exited = %v, want %v", exited, want)
+		}
 	})
+}
+
+// TestWakeupContext pins that only the exit of a container with a wakeup probe
+// ends the wait on the probes, and that the wait's error names the exit.
+func TestWakeupContext(t *testing.T) {
+	containers := []*ateworkerpb.Container{
+		{Name: "sidecar"},
+		{Name: "app", WakeupProbe: &ateworkerpb.WakeupProbe{HttpGet: &ateworkerpb.HttpGetAction{Path: "/healthz", Port: 1}, TimeoutSeconds: 60}},
+	}
+	ctx, exited, stop := wakeupContext(t.Context(), containers)
+	defer stop()
+
+	exited("sidecar", 0)
+	if err := ctx.Err(); err != nil {
+		t.Fatalf("context after the exit of a container with no probe: %v", err)
+	}
+	exited("app", 3)
+	err := wakeupprobe.WaitAll(ctx, containers, actornet.ActorVethIP, nil)
+	if want := `container "app" exited with code 3`; err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("WaitAll error = %v, want it to contain %q", err, want)
+	}
 }
 
 // blockingWaiter is a wait that returns code when release is closed.
@@ -253,7 +286,7 @@ func TestCloseEndsAWaitInProgress(t *testing.T) {
 	log := &lockedBuffer{}
 	svc := NewService("pod-1", "cloud-hypervisor", false, 10, nil, actorlog.NewActorLogger(log, false), "boot-1", actornet.IPv4)
 	ctr := actorContainer{name: "app", id: "c_app", spec: &specs.Spec{Hostname: "actor"}}
-	if err := svc.startRootfsContainer(t.Context(), ac, testActor, vsockPath, ctr); err != nil {
+	if err := svc.startRootfsContainer(t.Context(), ac, testActor, vsockPath, ctr, noExit); err != nil {
 		t.Fatal(err)
 	}
 	<-waitEntered
