@@ -22,7 +22,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
-	"fmt"
+	"io"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -31,10 +31,12 @@ import (
 	"time"
 
 	"go.ate.dev/substrate/internal/clustertrustbundle"
+	authv1 "k8s.io/api/authentication/v1"
 	certsv1 "k8s.io/api/certificates/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 func TestInitTracingDisabledReturnsNoProvider(t *testing.T) {
@@ -65,25 +67,64 @@ func TestBearerTokenCreds(t *testing.T) {
 	}
 }
 
-func TestMintedTokenCredsRenews(t *testing.T) {
-	var mints int
-	creds := &mintedTokenCreds{mint: func(context.Context) (string, time.Time, error) {
-		mints++
-		// The first token is at the end of its life when it is minted.
-		life := time.Hour
-		if mints == 1 {
-			life = 0
-		}
-		return fmt.Sprintf("token-%d", mints), time.Now().Add(life), nil
-	}}
-	for i, want := range []string{"Bearer token-1", "Bearer token-2", "Bearer token-2"} {
-		md, err := creds.GetRequestMetadata(t.Context())
-		if err != nil {
-			t.Fatalf("call %d: GetRequestMetadata: %v", i+1, err)
-		}
-		if got := md["authorization"]; got != want {
-			t.Errorf("call %d: authorization = %q, want %q", i+1, got, want)
-		}
+func TestMintedTokenCreds(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// token is the current token. expires and renewAt are its times, from
+		// now. An empty token is the state before the first call.
+		token            string
+		expires, renewAt time.Duration
+		mintFails        bool
+		want             string
+		wantErr          bool
+		wantMints        int
+	}{
+		{name: "no token", want: "Bearer minted", wantMints: 1},
+		{name: "renewal not due", token: "current", expires: time.Hour, renewAt: time.Minute, want: "Bearer current"},
+		{name: "renewal due", token: "current", expires: 20 * time.Minute, renewAt: -time.Minute, want: "Bearer minted", wantMints: 1},
+		{name: "renewal fails, token valid", token: "current", expires: 20 * time.Minute, renewAt: -time.Minute, mintFails: true, want: "Bearer current", wantMints: 1},
+		{name: "renewal fails, token expired", token: "current", expires: -time.Minute, renewAt: -time.Hour, mintFails: true, wantErr: true, wantMints: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clientset := fake.NewClientset()
+			var mints int
+			clientset.PrependReactor("create", "serviceaccounts", func(k8stesting.Action) (bool, runtime.Object, error) {
+				mints++
+				if tc.mintFails {
+					return true, nil, io.ErrUnexpectedEOF
+				}
+				return true, &authv1.TokenRequest{Status: authv1.TokenRequestStatus{
+					Token:               "minted",
+					ExpirationTimestamp: metav1.NewTime(time.Now().Add(time.Hour)),
+				}}, nil
+			})
+			creds := &mintedTokenCreds{clientset: clientset}
+			if tc.token != "" {
+				creds.token = tc.token
+				creds.expires = time.Now().Add(tc.expires)
+				creds.renewAt = time.Now().Add(tc.renewAt)
+			}
+
+			// The second call must use what the first one left.
+			for call := 1; call <= 2; call++ {
+				md, err := creds.GetRequestMetadata(t.Context())
+				if tc.wantErr {
+					if err == nil {
+						t.Fatalf("call %d: GetRequestMetadata succeeded, want an error", call)
+					}
+					break
+				}
+				if err != nil {
+					t.Fatalf("call %d: GetRequestMetadata: %v", call, err)
+				}
+				if got := md["authorization"]; got != tc.want {
+					t.Errorf("call %d: authorization = %q, want %q", call, got, tc.want)
+				}
+			}
+			if mints != tc.wantMints {
+				t.Errorf("mints = %d, want %d", mints, tc.wantMints)
+			}
+		})
 	}
 }
 

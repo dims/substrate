@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -332,23 +333,7 @@ func bearerTokenDialOption(ctx context.Context, clientset *kubernetes.Clientset,
 	if tokenFile != "" {
 		return grpc.WithPerRPCCredentials(fileBearerTokenCreds(tokenFile)), nil
 	}
-	creds := &mintedTokenCreds{mint: func(ctx context.Context) (string, time.Time, error) {
-		expirationSeconds := int64(3600)
-		tokenRequest := &authv1.TokenRequest{
-			Spec: authv1.TokenRequestSpec{
-				Audiences:         []string{apiServerName()},
-				ExpirationSeconds: &expirationSeconds,
-			},
-		}
-		token, err := clientset.CoreV1().ServiceAccounts(systemNamespace()).CreateToken(ctx, clientServiceAccount(), tokenRequest, metav1.CreateOptions{})
-		if err != nil {
-			return "", time.Time{}, fmt.Errorf("failed to request ateapi bearer token: %w", err)
-		}
-		if token.Status.Token == "" {
-			return "", time.Time{}, fmt.Errorf("failed to request ateapi bearer token: token response was empty")
-		}
-		return token.Status.Token, token.Status.ExpirationTimestamp.Time, nil
-	}}
+	creds := &mintedTokenCreds{clientset: clientset}
 	// Mint the first token now, so that a failure stops the dial.
 	if _, err := creds.GetRequestMetadata(ctx); err != nil {
 		return nil, err
@@ -356,27 +341,66 @@ func bearerTokenDialOption(ctx context.Context, clientset *kubernetes.Clientset,
 	return grpc.WithPerRPCCredentials(creds), nil
 }
 
-// mintedTokenCreds attaches a token from mint. It mints a new token when half
-// of the life of the current one has passed.
+// mintedTokenCreds attaches an ate-client ServiceAccount token. It mints a
+// new token when half of the life of the current one has passed.
 type mintedTokenCreds struct {
-	mint func(ctx context.Context) (token string, expires time.Time, err error)
+	clientset kubernetes.Interface
 
-	mu      sync.Mutex
-	token   string
-	renewAt time.Time
+	mu             sync.Mutex
+	token          string
+	expires        time.Time
+	renewAt        time.Time
+	warnedFallback bool
 }
 
 func (c *mintedTokenCreds) GetRequestMetadata(ctx context.Context, _ ...string) (map[string]string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if now := time.Now(); !now.Before(c.renewAt) {
-		token, expires, err := c.mint(ctx)
-		if err != nil {
+	if !time.Now().Before(c.renewAt) {
+		if err := c.renew(ctx); err != nil {
 			return nil, err
 		}
-		c.token, c.renewAt = token, now.Add(expires.Sub(now)/2)
 	}
 	return map[string]string{"authorization": "Bearer " + c.token}, nil
+}
+
+// renew mints a new token. If that fails while the current token is valid, it
+// keeps the current token and tries again a minute later.
+func (c *mintedTokenCreds) renew(ctx context.Context) error {
+	expirationSeconds := int64(3600)
+	tokenRequest := &authv1.TokenRequest{
+		Spec: authv1.TokenRequestSpec{
+			Audiences:         []string{apiServerName()},
+			ExpirationSeconds: &expirationSeconds,
+		},
+	}
+	token, err := c.clientset.CoreV1().ServiceAccounts(systemNamespace()).CreateToken(ctx, clientServiceAccount(), tokenRequest, metav1.CreateOptions{})
+	if err == nil && token.Status.Token == "" {
+		err = errors.New("token response was empty")
+	}
+	// Round drops the monotonic clock reading, so that renewAt is compared on
+	// the wall clock. The monotonic clock can stop while the host sleeps, and
+	// the life of the token does not.
+	now := time.Now().Round(0)
+	if err != nil {
+		if !now.Before(c.expires) {
+			return fmt.Errorf("failed to request ateapi bearer token: %w", err)
+		}
+		if !c.warnedFallback {
+			c.warnedFallback = true
+			fmt.Fprintf(os.Stderr, "Warning: failed to renew the ateapi bearer token (%v); using the current token until %s\n", err, c.expires.Format(time.RFC3339))
+		}
+		c.renewAt = now.Add(time.Minute)
+		if c.expires.Before(c.renewAt) {
+			c.renewAt = c.expires
+		}
+		return nil
+	}
+	c.token = token.Status.Token
+	c.expires = token.Status.ExpirationTimestamp.Time
+	c.renewAt = now.Add(c.expires.Sub(now) / 2)
+	c.warnedFallback = false
+	return nil
 }
 
 func (c *mintedTokenCreds) RequireTransportSecurity() bool { return true }
