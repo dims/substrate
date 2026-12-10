@@ -47,8 +47,8 @@ func testTLSConfigs(t *testing.T) (serverCfg, clientCfg *tls.Config) {
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: routerServerName()},
-		DNSNames:              []string{routerServerName()},
+		Subject:               pkix.Name{CommonName: Install{}.routerServerName()},
+		DNSNames:              []string{Install{}.routerServerName()},
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(time.Hour),
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
@@ -74,7 +74,7 @@ func testTLSConfigs(t *testing.T) (serverCfg, clientCfg *tls.Config) {
 	clientCfg = &tls.Config{
 		MinVersion: tls.VersionTLS13,
 		RootCAs:    roots,
-		ServerName: routerServerName(),
+		ServerName: Install{}.routerServerName(),
 	}
 	return serverCfg, clientCfg
 }

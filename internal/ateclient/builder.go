@@ -15,6 +15,7 @@
 package ateclient
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -59,42 +60,43 @@ const (
 	ClientServiceAccountEnv = "ATE_CLIENT_SERVICE_ACCOUNT"
 )
 
-// apiServiceName is the Service that fronts ateapi.
-func apiServiceName() string {
-	if n := os.Getenv(APIServiceEnv); n != "" {
-		return n
-	}
-	return installdefaults.APIServiceName
+// Install names the substrate install a client talks to. An empty field falls
+// back to its environment variable, then to the install default.
+type Install struct {
+	// Namespace is the namespace substrate runs in (NamespaceEnv).
+	Namespace string
+	// APIService is the Service that fronts ateapi (APIServiceEnv).
+	APIService string
+	// ClientServiceAccount is the ServiceAccount the bearer token is minted
+	// from (ClientServiceAccountEnv).
+	ClientServiceAccount string
 }
 
-// clientServiceAccount is the ServiceAccount the bearer token is minted from.
-func clientServiceAccount() string {
-	if n := os.Getenv(ClientServiceAccountEnv); n != "" {
-		return n
-	}
-	return installdefaults.ClientServiceAccount
+func (i Install) apiServiceName() string {
+	return cmp.Or(i.APIService, os.Getenv(APIServiceEnv), installdefaults.APIServiceName)
+}
+
+func (i Install) clientServiceAccount() string {
+	return cmp.Or(i.ClientServiceAccount, os.Getenv(ClientServiceAccountEnv), installdefaults.ClientServiceAccount)
 }
 
 // FallbackPrincipal is the principal a client authenticates as when it is
 // given no token file: the ServiceAccount it mints a token from. Every caller
 // relying on the fallback is this same principal.
-func FallbackPrincipal() string {
-	return fmt.Sprintf("system:serviceaccount:%s:%s", systemNamespace(), clientServiceAccount())
+func (i Install) FallbackPrincipal() string {
+	return fmt.Sprintf("system:serviceaccount:%s:%s", i.systemNamespace(), i.clientServiceAccount())
 }
 
 // systemNamespace is the namespace the client expects ateapi to be running in.
-func systemNamespace() string {
-	if ns := os.Getenv(NamespaceEnv); ns != "" {
-		return ns
-	}
-	return installdefaults.SystemNamespace
+func (i Install) systemNamespace() string {
+	return cmp.Or(i.Namespace, os.Getenv(NamespaceEnv), installdefaults.SystemNamespace)
 }
 
 // apiServerName is the in-cluster DNS name of the ateapi Service. It is both the
 // name checked on ateapi's serving cert and the audience of the bearer token
 // minted for it, so it has to track the namespace ateapi actually runs in.
-func apiServerName() string {
-	return fmt.Sprintf("%s.%s.svc", apiServiceName(), systemNamespace())
+func (i Install) apiServerName() string {
+	return fmt.Sprintf("%s.%s.svc", i.apiServiceName(), i.systemNamespace())
 }
 
 const (
@@ -134,10 +136,10 @@ func (c *Client) WorkerService() ateapi.WorkerServiceClient {
 	return ateapi.NewWorkerServiceClient(c.conn)
 }
 
-// NewClient creates a new Ate API client. If endpoint is empty, it automatically
-// port-forwards to the ate-api-server pod in substrate's system namespace.
-// extraOpts are appended to the options used to dial the server.
-func NewClient(ctx context.Context, kubeconfigPath, k8sContext, endpoint, tokenFile string, traceEnabled bool, extraOpts ...grpc.DialOption) (*Client, error) {
+// NewClient creates a new Ate API client for install. If endpoint is empty, it
+// automatically port-forwards to the ate-api-server pod in substrate's system
+// namespace. extraOpts are appended to the options used to dial the server.
+func NewClient(ctx context.Context, install Install, kubeconfigPath, k8sContext, endpoint, tokenFile string, traceEnabled bool, extraOpts ...grpc.DialOption) (*Client, error) {
 	tp, err := initTracing(ctx, traceEnabled)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize tracing: %w", err)
@@ -145,9 +147,9 @@ func NewClient(ctx context.Context, kubeconfigPath, k8sContext, endpoint, tokenF
 
 	var cli *Client
 	if endpoint != "" {
-		cli, err = dialDirect(ctx, kubeconfigPath, k8sContext, endpoint, tokenFile, traceEnabled, extraOpts...)
+		cli, err = dialDirect(ctx, install, kubeconfigPath, k8sContext, endpoint, tokenFile, traceEnabled, extraOpts...)
 	} else {
-		cli, err = dialPortForward(ctx, kubeconfigPath, k8sContext, tokenFile, traceEnabled, extraOpts...)
+		cli, err = dialPortForward(ctx, install, kubeconfigPath, k8sContext, tokenFile, traceEnabled, extraOpts...)
 	}
 
 	if err != nil {
@@ -161,7 +163,7 @@ func NewClient(ctx context.Context, kubeconfigPath, k8sContext, endpoint, tokenF
 	return cli, nil
 }
 
-func dialDirect(ctx context.Context, kubeconfigPath, k8sContext, endpoint, tokenFile string, traceEnabled bool, extraOpts ...grpc.DialOption) (*Client, error) {
+func dialDirect(ctx context.Context, install Install, kubeconfigPath, k8sContext, endpoint, tokenFile string, traceEnabled bool, extraOpts ...grpc.DialOption) (*Client, error) {
 	config, err := LoadKubeConfig(kubeconfigPath, k8sContext)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load kubeconfig: %w", err)
@@ -178,7 +180,7 @@ func dialDirect(ctx context.Context, kubeconfigPath, k8sContext, endpoint, token
 
 	// Verify the server before attaching the bearer token below: the token
 	// must never be sent over an unauthenticated channel.
-	tlsCfg, err := serverTLSConfig(ctx, clientset, apiServerName())
+	tlsCfg, err := serverTLSConfig(ctx, clientset, install.apiServerName())
 	if err != nil {
 		return nil, err
 	}
@@ -190,7 +192,7 @@ func dialDirect(ctx context.Context, kubeconfigPath, k8sContext, endpoint, token
 	// replica, and pick_first would send all of this client's RPCs to one of
 	// them. internal/ateapiauth dials with the same policy.
 	opts = append(opts, grpc.WithDefaultServiceConfig(grpclb.RoundRobinServiceConfig))
-	tokenOpt, err := bearerTokenDialOption(ctx, clientset, tokenFile)
+	tokenOpt, err := bearerTokenDialOption(ctx, clientset, install, tokenFile)
 	if err != nil {
 		return nil, err
 	}
@@ -220,7 +222,7 @@ func LoadKubeConfig(kubeconfigPath, k8sContext string) (*rest.Config, error) {
 	return clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loadingRules, configOverrides).ClientConfig()
 }
 
-func dialPortForward(ctx context.Context, kubeconfigPath, k8sContext, tokenFile string, traceEnabled bool, extraOpts ...grpc.DialOption) (*Client, error) {
+func dialPortForward(ctx context.Context, install Install, kubeconfigPath, k8sContext, tokenFile string, traceEnabled bool, extraOpts ...grpc.DialOption) (*Client, error) {
 	config, err := LoadKubeConfig(kubeconfigPath, k8sContext)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load kubeconfig: %w", err)
@@ -237,13 +239,13 @@ func dialPortForward(ctx context.Context, kubeconfigPath, k8sContext, tokenFile 
 
 	// TODO: Should we special-case a LoadBalancer "api" Service and dial its
 	// address directly instead of port-forwarding?
-	localPort, stopForward, err := portforward.ServicePortForward(ctx, config, clientset, systemNamespace(), apiServiceName(), 443)
+	localPort, stopForward, err := portforward.ServicePortForward(ctx, config, clientset, install.systemNamespace(), install.apiServiceName(), 443)
 	if err != nil {
 		return nil, err
 	}
 	localEndpoint := fmt.Sprintf("127.0.0.1:%d", localPort)
 
-	tlsCfg, err := serverTLSConfig(ctx, clientset, apiServerName())
+	tlsCfg, err := serverTLSConfig(ctx, clientset, install.apiServerName())
 	if err != nil {
 		stopForward()
 		return nil, err
@@ -252,7 +254,7 @@ func dialPortForward(ctx context.Context, kubeconfigPath, k8sContext, tokenFile 
 	var opts []grpc.DialOption
 	opts = append(opts, grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)))
 	opts = append(opts, grpc.WithStatsHandler(otelgrpc.NewClientHandler()))
-	tokenOpt, err := bearerTokenDialOption(ctx, clientset, tokenFile)
+	tokenOpt, err := bearerTokenDialOption(ctx, clientset, install, tokenFile)
 	if err != nil {
 		stopForward()
 		return nil, err
@@ -319,7 +321,7 @@ func serverTLSConfig(ctx context.Context, clientset kubernetes.Interface, server
 // The minted token authenticates as FallbackPrincipal, not as whoever runs
 // the client: anyone Kubernetes RBAC lets create a token for that
 // ServiceAccount gets the same identity, and whatever it is granted.
-func bearerTokenDialOption(ctx context.Context, clientset *kubernetes.Clientset, tokenFile string) (grpc.DialOption, error) {
+func bearerTokenDialOption(ctx context.Context, clientset *kubernetes.Clientset, install Install, tokenFile string) (grpc.DialOption, error) {
 	if tokenFile == "-" {
 		creds, err := readBearerToken(os.Stdin)
 		if err != nil {
@@ -333,11 +335,11 @@ func bearerTokenDialOption(ctx context.Context, clientset *kubernetes.Clientset,
 	expirationSeconds := int64(3600)
 	tokenRequest := &authv1.TokenRequest{
 		Spec: authv1.TokenRequestSpec{
-			Audiences:         []string{apiServerName()},
+			Audiences:         []string{install.apiServerName()},
 			ExpirationSeconds: &expirationSeconds,
 		},
 	}
-	token, err := clientset.CoreV1().ServiceAccounts(systemNamespace()).CreateToken(ctx, clientServiceAccount(), tokenRequest, metav1.CreateOptions{})
+	token, err := clientset.CoreV1().ServiceAccounts(install.systemNamespace()).CreateToken(ctx, install.clientServiceAccount(), tokenRequest, metav1.CreateOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("failed to request ateapi bearer token: %w", err)
 	}

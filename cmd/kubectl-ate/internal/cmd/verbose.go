@@ -88,7 +88,7 @@ func newAPIClient(cmd *cobra.Command) (*ateclient.Client, error) {
 
 	start := time.Now()
 	cli, err := ateclient.NewClient(
-		ctx, kubeconfig, k8sContext, endpoint, tokenFile, traceEnabled,
+		ctx, install, kubeconfig, k8sContext, endpoint, tokenFile, traceEnabled,
 		grpc.WithChainUnaryInterceptor(newLoggingUnaryInterceptor(errOut)),
 	)
 	elapsed := time.Since(start).Round(time.Millisecond)
@@ -115,7 +115,7 @@ func warnSharedIdentity(errOut io.Writer, tokenFile string) {
 		return
 	}
 	fmt.Fprintf(errOut, "Warning: no --token-file given; acting as the shared identity %s rather than as yourself. Pass --token-file to act as yourself.\n",
-		ateclient.FallbackPrincipal())
+		install.FallbackPrincipal())
 }
 
 func formatProtoCompact(v any) string {

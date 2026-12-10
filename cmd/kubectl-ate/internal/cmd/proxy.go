@@ -83,7 +83,7 @@ Substrate's system namespace.`,
 		}
 		// TODO: Authenticate with a JWT once atenet-router supports JWT-based
 		// authentication instead of minting a client certificate via PodCertificateRequest.
-		dialer, err := ateclient.NewRouterDialer(cmd.Context(), kubeconfig, k8sContext)
+		dialer, err := ateclient.NewRouterDialer(cmd.Context(), install, kubeconfig, k8sContext)
 		if err != nil {
 			return fmt.Errorf("failed to connect to atenet-router: %w", err)
 		}

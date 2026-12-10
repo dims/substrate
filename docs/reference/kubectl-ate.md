@@ -60,6 +60,9 @@ These flags can be appended to any command:
 | `--context` | | Name of the kubeconfig context to use | current context |
 | `--endpoint` | | Manual gRPC endpoint override (e.g., `localhost:8080`) | |
 | `--token-file` | | Path to a bearer token for ate-api authentication, or `-` for stdin | a token for the shared `ate-client` ServiceAccount |
+| `--system-namespace` | | Namespace Agent Substrate runs in | `$ATE_NAMESPACE`, then `ate-system` |
+| `--api-service` | | Name of the ate-api Service | `$ATE_API_SERVICE_NAME`, then `api` |
+| `--client-service-account` | | ServiceAccount the token is minted from without `--token-file` | `$ATE_CLIENT_SERVICE_ACCOUNT`, then `ate-client` |
 | `--output` | `-o` | Output format (`table`, `json`, `yaml`) | `table` |
 | `--preview` | | Allow the use of preview features enabled on the server | `false` |
 | `--trace` | | Enable on-demand tracing for the request | `false` |

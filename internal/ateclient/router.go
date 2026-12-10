@@ -53,19 +53,20 @@ const (
 	routerClientServiceAccount = "atenet-client"
 )
 
-func routerServerName() string {
-	return fmt.Sprintf("%s.%s.svc", installdefaults.RouterServiceName, systemNamespace())
+func (i Install) routerServerName() string {
+	return fmt.Sprintf("%s.%s.svc", installdefaults.RouterServiceName, i.systemNamespace())
 }
 
 // RouterDialer opens CONNECT tunnels to actors through atenet-router.
 type RouterDialer struct {
 	config    *rest.Config
 	clientset kubernetes.Interface
+	namespace string
 	tlsConfig *tls.Config
 }
 
-// NewRouterDialer returns a dialer that reaches atenet-router's CONNECT-TLS
-// listener through a port-forward. It verifies the router's servicedns serving
+// NewRouterDialer returns a dialer that reaches install's atenet-router
+// CONNECT-TLS listener through a port-forward. It verifies the router's servicedns serving
 // certificate and presents a podidentity certificate for the ingress client
 // ServiceAccount, which the router allows by default.
 //
@@ -75,7 +76,7 @@ type RouterDialer struct {
 //
 // TODO: Authenticate with a JWT once atenet-router supports JWT-based
 // authentication instead of minting a client certificate via PodCertificateRequest.
-func NewRouterDialer(ctx context.Context, kubeconfigPath, k8sContext string) (*RouterDialer, error) {
+func NewRouterDialer(ctx context.Context, install Install, kubeconfigPath, k8sContext string) (*RouterDialer, error) {
 	config, err := LoadKubeConfig(kubeconfigPath, k8sContext)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load kubeconfig: %w", err)
@@ -89,11 +90,12 @@ func NewRouterDialer(ctx context.Context, kubeconfigPath, k8sContext string) (*R
 		return nil, fmt.Errorf("failed to create k8s client: %w", err)
 	}
 
-	tlsCfg, err := serverTLSConfig(ctx, clientset, routerServerName())
+	tlsCfg, err := serverTLSConfig(ctx, clientset, install.routerServerName())
 	if err != nil {
 		return nil, err
 	}
-	certs := &routerClientCerts{clientset: clientset}
+	namespace := install.systemNamespace()
+	certs := &routerClientCerts{clientset: clientset, namespace: namespace}
 	if _, err := certs.get(ctx); err != nil {
 		return nil, err
 	}
@@ -104,6 +106,7 @@ func NewRouterDialer(ctx context.Context, kubeconfigPath, k8sContext string) (*R
 	return &RouterDialer{
 		config:    config,
 		clientset: clientset,
+		namespace: namespace,
 		tlsConfig: tlsCfg,
 	}, nil
 }
@@ -114,7 +117,7 @@ func (d *RouterDialer) DialActor(ctx context.Context, actorRef resources.ActorRe
 	// client-go tears down a whole port-forward when any one of its
 	// streams errors, so each tunnel gets its own. That also picks
 	// a ready router pod again after one goes away.
-	localPort, stop, err := portforward.ServicePortForward(ctx, d.config, d.clientset, systemNamespace(), installdefaults.RouterServiceName, routerConnectTLSPort)
+	localPort, stop, err := portforward.ServicePortForward(ctx, d.config, d.clientset, d.namespace, installdefaults.RouterServiceName, routerConnectTLSPort)
 	if err != nil {
 		return nil, err
 	}
@@ -195,6 +198,7 @@ func connectActor(ctx context.Context, rawConn net.Conn, tlsCfg *tls.Config, act
 // routerClientCerts holds the current router client certificate.
 type routerClientCerts struct {
 	clientset kubernetes.Interface
+	namespace string
 
 	mu             sync.Mutex
 	cert           *tls.Certificate
@@ -213,8 +217,7 @@ func (c *routerClientCerts) get(ctx context.Context) (*tls.Certificate, error) {
 	if c.cert != nil && now.Before(c.cert.Leaf.NotAfter) {
 		timeout = routerCertRefreshTimeout
 	}
-	namespace := systemNamespace()
-	cert, err := podidentity.RequestCertificate(ctx, c.clientset, routerCertRequester, namespace, routerClientServiceAccount, timeout)
+	cert, err := podidentity.RequestCertificate(ctx, c.clientset, routerCertRequester, c.namespace, routerClientServiceAccount, timeout)
 	if err != nil {
 		now = time.Now()
 		if c.cert != nil && now.Before(c.cert.Leaf.NotAfter) {
@@ -229,7 +232,7 @@ func (c *routerClientCerts) get(ctx context.Context) (*tls.Certificate, error) {
 			c.refreshAt = backoff
 			return c.cert, nil
 		}
-		return nil, fmt.Errorf("requesting a router client certificate for %s/%s: %w", namespace, routerClientServiceAccount, err)
+		return nil, fmt.Errorf("requesting a router client certificate for %s/%s: %w", c.namespace, routerClientServiceAccount, err)
 	}
 	c.cert = &cert
 	c.refreshAt = cert.Leaf.NotBefore.Add(cert.Leaf.NotAfter.Sub(cert.Leaf.NotBefore) / 2)

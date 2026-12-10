@@ -386,7 +386,7 @@ func ateletOnNode(t *testing.T, ctx context.Context, f *fixture, node string) *p
 	defer cancel()
 	// The client still sends a bearer token, but ateapi takes the identity
 	// from the client certificate first.
-	api, err := ateclient.NewClient(connectCtx, e2e.KubeConfig, e2e.KubeContext, "", "", false,
+	api, err := ateclient.NewClient(connectCtx, ateclient.Install{}, e2e.KubeConfig, e2e.KubeContext, "", "", false,
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)))
 	if err != nil {
 		t.Fatalf("ateclient.NewClient: %v", err)

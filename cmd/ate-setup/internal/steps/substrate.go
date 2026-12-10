@@ -45,7 +45,7 @@ func (e *Env) AteClient(ctx context.Context) (*ateclient.Client, error) {
 	if len(e.Cfg.PreviewGates) > 0 {
 		opts = preview.DialOptionsWithOptIn()
 	}
-	return ateclient.NewClient(ctx, e.Cfg.Kubeconfig, e.Cfg.Context, "", "", false, opts...)
+	return ateclient.NewClient(ctx, ateclient.Install{}, e.Cfg.Kubeconfig, e.Cfg.Context, "", "", false, opts...)
 }
 
 // EnsureAtespace creates the atespace if it does not already exist. The store

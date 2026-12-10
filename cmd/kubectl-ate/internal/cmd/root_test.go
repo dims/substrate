@@ -22,6 +22,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/spf13/cobra"
+	"go.ate.dev/substrate/internal/ateclient"
 	"go.ate.dev/substrate/internal/preview"
 	"google.golang.org/grpc/metadata"
 )
@@ -92,6 +93,24 @@ func TestVerboseFlagCounting(t *testing.T) {
 				t.Errorf("verbosity = %d, want %d", verbosity, tc.want)
 			}
 		})
+	}
+}
+
+func TestInstallFlags(t *testing.T) {
+	t.Cleanup(func() {
+		for _, name := range []string{"system-namespace", "api-service", "client-service-account"} {
+			f := rootCmd.PersistentFlags().Lookup(name)
+			_ = f.Value.Set("")
+			f.Changed = false
+		}
+	})
+	args := []string{"--system-namespace=ns", "--api-service=svc", "--client-service-account=sa"}
+	if err := rootCmd.PersistentFlags().Parse(args); err != nil {
+		t.Fatalf("Parse(%v) unexpected error: %v", args, err)
+	}
+	want := ateclient.Install{Namespace: "ns", APIService: "svc", ClientServiceAccount: "sa"}
+	if install != want {
+		t.Errorf("install = %+v, want %+v", install, want)
 	}
 }
 

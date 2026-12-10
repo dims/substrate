@@ -177,7 +177,7 @@ func clientWithToken(t *testing.T, ctx context.Context, token string) *ateclient
 	}
 	connectCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	api, err := ateclient.NewClient(connectCtx, e2e.KubeConfig, e2e.KubeContext, "", tokenFile, false)
+	api, err := ateclient.NewClient(connectCtx, ateclient.Install{}, e2e.KubeConfig, e2e.KubeContext, "", tokenFile, false)
 	if err != nil {
 		t.Fatalf("ateclient.NewClient: %v", err)
 	}

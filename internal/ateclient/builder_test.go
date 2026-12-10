@@ -155,7 +155,7 @@ func TestServerTLSConfig(t *testing.T) {
 			}
 			clientset := fake.NewSimpleClientset(native...)
 			clientset.Resources = []*metav1.APIResourceList{{GroupVersion: "certificates.k8s.io/" + version, APIResources: []metav1.APIResource{{Name: "clustertrustbundles"}}}}
-			cfg, err := serverTLSConfig(context.Background(), clientset, apiServerName())
+			cfg, err := serverTLSConfig(context.Background(), clientset, Install{}.apiServerName())
 			if err != nil {
 				t.Fatalf("serverTLSConfig: %v", err)
 			}
@@ -204,7 +204,7 @@ func TestServerTLSConfigErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			clientset := fake.NewSimpleClientset(tc.objects...)
 			clientset.Resources = []*metav1.APIResourceList{{GroupVersion: "certificates.k8s.io/v1", APIResources: []metav1.APIResource{{Name: "clustertrustbundles"}}}}
-			if _, err := serverTLSConfig(context.Background(), clientset, apiServerName()); err == nil {
+			if _, err := serverTLSConfig(context.Background(), clientset, Install{}.apiServerName()); err == nil {
 				t.Error("serverTLSConfig: want error, got nil")
 			}
 		})
@@ -216,18 +216,40 @@ func TestFallbackPrincipal(t *testing.T) {
 		name      string
 		namespace string
 		sa        string
+		install   Install
 		want      string
 	}{
-		{"defaults", "", "", "system:serviceaccount:ate-system:ate-client"},
-		{"overridden", "custom-ns", "custom-client", "system:serviceaccount:custom-ns:custom-client"},
+		{name: "defaults", want: "system:serviceaccount:ate-system:ate-client"},
+		{name: "environment", namespace: "custom-ns", sa: "custom-client", want: "system:serviceaccount:custom-ns:custom-client"},
+		{
+			name: "fields win over the environment", namespace: "custom-ns", sa: "custom-client",
+			install: Install{Namespace: "flag-ns", ClientServiceAccount: "flag-client"},
+			want:    "system:serviceaccount:flag-ns:flag-client",
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(NamespaceEnv, tc.namespace)
 			t.Setenv(ClientServiceAccountEnv, tc.sa)
-			if got := FallbackPrincipal(); got != tc.want {
+			if got := tc.install.FallbackPrincipal(); got != tc.want {
 				t.Errorf("FallbackPrincipal() = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestAPIServerName(t *testing.T) {
+	t.Setenv(NamespaceEnv, "env-ns")
+	t.Setenv(APIServiceEnv, "env-api")
+	for _, tc := range []struct {
+		install Install
+		want    string
+	}{
+		{Install{}, "env-api.env-ns.svc"},
+		{Install{Namespace: "flag-ns", APIService: "flag-api"}, "flag-api.flag-ns.svc"},
+	} {
+		if got := tc.install.apiServerName(); got != tc.want {
+			t.Errorf("%+v.apiServerName() = %q, want %q", tc.install, got, tc.want)
+		}
 	}
 }

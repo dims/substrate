@@ -102,7 +102,8 @@ kubectl ate --token-file me.token get atespaces
 ## `kubectl ate` and `ate-setup` identities
 
 `kubectl ate` sends the token from `--token-file`. Without one, it mints a
-token for `ate-client` (or `ATE_CLIENT_SERVICE_ACCOUNT`); see
+token for `ate-client` (or `--client-service-account`,
+`ATE_CLIENT_SERVICE_ACCOUNT`); see
 [authentication.md](authentication.md#people-running-kubectl-ate).
 
 `ate-setup` calls the API only to deploy and delete demos and benchmarks, as

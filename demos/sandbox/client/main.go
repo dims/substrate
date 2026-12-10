@@ -78,7 +78,7 @@ func main() {
 
 	// 1. Connect to ateapi and Resume Actor
 	log.Println("Connecting to ateapi...")
-	cli, err := ateclient.NewClient(ctx, *kubeconfig, *k8sContext, *ateapiAddr, "", false)
+	cli, err := ateclient.NewClient(ctx, ateclient.Install{}, *kubeconfig, *k8sContext, *ateapiAddr, "", false)
 	if err != nil {
 		log.Fatalf("Failed to dial ateapi: %v", err)
 	}

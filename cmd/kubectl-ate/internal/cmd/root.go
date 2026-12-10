@@ -26,6 +26,8 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"go.ate.dev/substrate/internal/ateclient"
+	"go.ate.dev/substrate/internal/installdefaults"
 	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/version"
 )
@@ -35,6 +37,7 @@ var (
 	k8sContext   string
 	endpoint     string
 	tokenFile    string
+	install      ateclient.Install
 	outputFmt    string
 	traceEnabled bool
 	verbosity    int
@@ -134,6 +137,9 @@ func init() {
 	rootCmd.PersistentFlags().StringVar(&k8sContext, "context", "", "kubeconfig context to use")
 	rootCmd.PersistentFlags().StringVar(&endpoint, "endpoint", "", "manual override for the gRPC target (e.g., localhost:8080); if omitted, automatically port-forwards")
 	rootCmd.PersistentFlags().StringVar(&tokenFile, "token-file", "", "path to a bearer token for ate-api authentication, or - for stdin (defaults to a Kubernetes ServiceAccount token)")
+	rootCmd.PersistentFlags().StringVar(&install.Namespace, "system-namespace", "", "namespace Agent Substrate runs in (defaults to $"+ateclient.NamespaceEnv+", then "+installdefaults.SystemNamespace+")")
+	rootCmd.PersistentFlags().StringVar(&install.APIService, "api-service", "", "name of the ate-api Service (defaults to $"+ateclient.APIServiceEnv+", then "+installdefaults.APIServiceName+")")
+	rootCmd.PersistentFlags().StringVar(&install.ClientServiceAccount, "client-service-account", "", "ServiceAccount the token is minted from without --token-file (defaults to $"+ateclient.ClientServiceAccountEnv+", then "+installdefaults.ClientServiceAccount+")")
 	rootCmd.PersistentFlags().StringVarP(&outputFmt, "output", "o", "table", "output format: table, json, or yaml")
 	rootCmd.PersistentFlags().BoolVar(&traceEnabled, "trace", false, "enable tracing for the request")
 	rootCmd.PersistentFlags().CountVarP(&verbosity, "verbose", "v", "output verbosity; may be repeated (e.g. -v, -vv, -vvvvv)")
