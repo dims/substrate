@@ -59,6 +59,7 @@ var (
 	suspendActorModeFlag          string
 	logsActorAtespaceFlag         string
 	logsActorFollowFlag           bool
+	logsActorUntilStoppedFlag     bool
 	logsActorContainerFlag        string
 	logsActorSourceFlag           string
 )
@@ -405,6 +406,8 @@ type LogsActorRunner struct {
 	stdout    io.Writer
 	stderr    io.Writer
 	follow    bool
+	// untilStopped ends a follow when the actor that it streams stops running.
+	untilStopped bool
 	// filter selects the lines to display; see newLogLineFilter.
 	filter            logLineFilter
 	pollInterval      time.Duration
@@ -489,6 +492,9 @@ func (r *LogsActorRunner) runFollow(ctx context.Context) error {
 		}
 
 		actor, err := r.apiClient.GetActor(ctx, &ateapi.GetActorRequest{Actor: r.actorRef.ToObjectRef()})
+		if r.untilStopped && lastWorkerPod != "" && actorLeft(actor, err, lastWorkerPod, lastUID) {
+			return nil
+		}
 		if err != nil {
 			if status.Code(err) == codes.NotFound {
 				return fmt.Errorf("actor %s not found: %w", r.actorRef, err)
@@ -566,7 +572,8 @@ func (r *LogsActorRunner) runFollow(ctx context.Context) error {
 		}
 
 		var wg sync.WaitGroup
-		r.startMigrationMonitor(streamCtx, streamCancel, &wg, podName, uid)
+		var left bool
+		r.startMigrationMonitor(streamCtx, streamCancel, &wg, podName, uid, &left)
 
 		scanner := bufio.NewScanner(stream)
 		buf := make([]byte, 0, 64*1024)
@@ -603,6 +610,9 @@ func (r *LogsActorRunner) runFollow(ctx context.Context) error {
 				fmt.Fprintf(r.stderr, "Error reading log stream: %v. Reconnecting...\n", scanErr)
 			}
 		}
+		if r.untilStopped && left {
+			return nil
+		}
 
 		select {
 		case <-ctx.Done():
@@ -613,14 +623,15 @@ func (r *LogsActorRunner) runFollow(ctx context.Context) error {
 }
 
 // startMigrationMonitor launches a background goroutine to query the control plane
-// and aborts the stream context if the actor is suspended, resumed to a
-// different pod, or replaced by a new actor with the same name.
+// and aborts the stream context when actorLeft. It sets *left first; read it
+// after wg.Wait.
 func (r *LogsActorRunner) startMigrationMonitor(
 	ctx context.Context,
 	cancel context.CancelFunc,
 	wg *sync.WaitGroup,
 	currentPod string,
 	currentUID string,
+	left *bool,
 ) {
 	wg.Add(1)
 	go func() {
@@ -632,24 +643,34 @@ func (r *LogsActorRunner) startMigrationMonitor(
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				resp, err := r.apiClient.GetActor(ctx, &ateapi.GetActorRequest{Actor: r.actorRef.ToObjectRef()})
-				if err != nil {
-					if ctx.Err() == nil {
+				act, err := r.apiClient.GetActor(ctx, &ateapi.GetActorRequest{Actor: r.actorRef.ToObjectRef()})
+				if !actorLeft(act, err, currentPod, currentUID) {
+					if err != nil && ctx.Err() == nil {
 						vlogf(r.stderr, vBasic, "Migration monitor failed to get actor %s: %v", r.actorRef, err)
 					}
 					continue
 				}
-				act := resp
-				if act.GetStatus().GetState() != ateapi.ActorState_ACTOR_STATE_RUNNING || act.GetStatus().GetWorkerAssignment().GetWorkerPod() != currentPod || act.GetMetadata().GetUid() != currentUID {
-					// Actor suspended, migrated or recreated. Cancel stream context to reconnect.
-					vlogf(r.stderr, vBasic, "Actor %s left pod %s or was recreated (state=%s, pod=%s, uid=%s); closing current log stream",
-						r.actorRef, currentPod, act.GetStatus().GetState(), act.GetStatus().GetWorkerAssignment().GetWorkerPod(), act.GetMetadata().GetUid())
-					cancel()
-					return
-				}
+				// Cancel stream context to reconnect.
+				vlogf(r.stderr, vBasic, "Actor %s left pod %s or was recreated (state=%s, pod=%s, uid=%s); closing current log stream",
+					r.actorRef, currentPod, act.GetStatus().GetState(), act.GetStatus().GetWorkerAssignment().GetWorkerPod(), act.GetMetadata().GetUid())
+				*left = true
+				cancel()
+				return
 			}
 		}
 	}()
+}
+
+// actorLeft reports whether the actor with uid no longer runs on pod: it is
+// suspended, on another pod, deleted, or replaced by a new actor with the
+// same name. err is the error of the GetActor call that returned actor.
+func actorLeft(actor *ateapi.Actor, err error, pod, uid string) bool {
+	if err != nil {
+		return status.Code(err) == codes.NotFound
+	}
+	return actor.GetStatus().GetState() != ateapi.ActorState_ACTOR_STATE_RUNNING ||
+		actor.GetStatus().GetWorkerAssignment().GetWorkerPod() != pod ||
+		actor.GetMetadata().GetUid() != uid
 }
 
 // splitKubeletTimestamp splits the timestamp the kubelet prefixes to a log
@@ -678,6 +699,9 @@ func runLogsActor(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return wrapUsageError(err)
 	}
+	if logsActorUntilStoppedFlag && !logsActorFollowFlag {
+		return usageErrorf("--until-stopped requires --follow")
+	}
 
 	apiClient, err := newAPIClient(cmd)
 	if err != nil {
@@ -702,6 +726,7 @@ func runLogsActor(cmd *cobra.Command, args []string) error {
 		stdout:            os.Stdout,
 		stderr:            os.Stderr,
 		follow:            logsActorFollowFlag,
+		untilStopped:      logsActorUntilStoppedFlag,
 		filter:            filter,
 		pollInterval:      2 * time.Second,
 		reconnectInterval: 1 * time.Second,
@@ -894,6 +919,7 @@ func init() {
 	suspendCmd.AddCommand(suspendActorCmd)
 
 	logsActorsCmd.Flags().BoolVarP(&logsActorFollowFlag, "follow", "f", false, "stream logs continuously")
+	logsActorsCmd.Flags().BoolVar(&logsActorUntilStoppedFlag, "until-stopped", false, "with --follow, exit when the actor stops running instead of waiting for it to run again")
 	logsActorsCmd.Flags().StringVarP(&logsActorAtespaceFlag, "atespace", "a", "", "the actor's atespace")
 	logsActorsCmd.Flags().StringVarP(&logsActorContainerFlag, "container", "c", "", "show only logs from a named container; use _sandbox for runsc diagnostics")
 	logsActorsCmd.Flags().StringVar(&logsActorSourceFlag, "source", string(logSourceAll), "which lines to show: all, containers (container output, no lifecycle events), or lifecycle (only the actor's lifecycle events)")
