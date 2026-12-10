@@ -22,6 +22,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -61,6 +62,28 @@ func TestBearerTokenCreds(t *testing.T) {
 
 	if !bearerTokenCreds("some-token").RequireTransportSecurity() {
 		t.Error("RequireTransportSecurity() = false, want true")
+	}
+}
+
+func TestMintedTokenCredsRenews(t *testing.T) {
+	var mints int
+	creds := &mintedTokenCreds{mint: func(context.Context) (string, time.Time, error) {
+		mints++
+		// The first token is at the end of its life when it is minted.
+		life := time.Hour
+		if mints == 1 {
+			life = 0
+		}
+		return fmt.Sprintf("token-%d", mints), time.Now().Add(life), nil
+	}}
+	for i, want := range []string{"Bearer token-1", "Bearer token-2", "Bearer token-2"} {
+		md, err := creds.GetRequestMetadata(t.Context())
+		if err != nil {
+			t.Fatalf("call %d: GetRequestMetadata: %v", i+1, err)
+		}
+		if got := md["authorization"]; got != want {
+			t.Errorf("call %d: authorization = %q, want %q", i+1, got, want)
+		}
 	}
 }
 

@@ -23,6 +23,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/clustertrustbundle"
@@ -314,7 +315,8 @@ func serverTLSConfig(ctx context.Context, clientset kubernetes.Interface, server
 }
 
 // bearerTokenDialOption attaches the configured token, or mints an ate-client
-// ServiceAccount token when tokenFile is empty.
+// ServiceAccount token when tokenFile is empty, and mints a new one before
+// that token expires.
 //
 // The minted token authenticates as FallbackPrincipal, not as whoever runs
 // the client: anyone Kubernetes RBAC lets create a token for that
@@ -330,22 +332,54 @@ func bearerTokenDialOption(ctx context.Context, clientset *kubernetes.Clientset,
 	if tokenFile != "" {
 		return grpc.WithPerRPCCredentials(fileBearerTokenCreds(tokenFile)), nil
 	}
-	expirationSeconds := int64(3600)
-	tokenRequest := &authv1.TokenRequest{
-		Spec: authv1.TokenRequestSpec{
-			Audiences:         []string{apiServerName()},
-			ExpirationSeconds: &expirationSeconds,
-		},
+	creds := &mintedTokenCreds{mint: func(ctx context.Context) (string, time.Time, error) {
+		expirationSeconds := int64(3600)
+		tokenRequest := &authv1.TokenRequest{
+			Spec: authv1.TokenRequestSpec{
+				Audiences:         []string{apiServerName()},
+				ExpirationSeconds: &expirationSeconds,
+			},
+		}
+		token, err := clientset.CoreV1().ServiceAccounts(systemNamespace()).CreateToken(ctx, clientServiceAccount(), tokenRequest, metav1.CreateOptions{})
+		if err != nil {
+			return "", time.Time{}, fmt.Errorf("failed to request ateapi bearer token: %w", err)
+		}
+		if token.Status.Token == "" {
+			return "", time.Time{}, fmt.Errorf("failed to request ateapi bearer token: token response was empty")
+		}
+		return token.Status.Token, token.Status.ExpirationTimestamp.Time, nil
+	}}
+	// Mint the first token now, so that a failure stops the dial.
+	if _, err := creds.GetRequestMetadata(ctx); err != nil {
+		return nil, err
 	}
-	token, err := clientset.CoreV1().ServiceAccounts(systemNamespace()).CreateToken(ctx, clientServiceAccount(), tokenRequest, metav1.CreateOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("failed to request ateapi bearer token: %w", err)
-	}
-	if token.Status.Token == "" {
-		return nil, fmt.Errorf("failed to request ateapi bearer token: token response was empty")
-	}
-	return grpc.WithPerRPCCredentials(bearerTokenCreds(token.Status.Token)), nil
+	return grpc.WithPerRPCCredentials(creds), nil
 }
+
+// mintedTokenCreds attaches a token from mint. It mints a new token when half
+// of the life of the current one has passed.
+type mintedTokenCreds struct {
+	mint func(ctx context.Context) (token string, expires time.Time, err error)
+
+	mu      sync.Mutex
+	token   string
+	renewAt time.Time
+}
+
+func (c *mintedTokenCreds) GetRequestMetadata(ctx context.Context, _ ...string) (map[string]string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if now := time.Now(); !now.Before(c.renewAt) {
+		token, expires, err := c.mint(ctx)
+		if err != nil {
+			return nil, err
+		}
+		c.token, c.renewAt = token, now.Add(expires.Sub(now)/2)
+	}
+	return map[string]string{"authorization": "Bearer " + c.token}, nil
+}
+
+func (c *mintedTokenCreds) RequireTransportSecurity() bool { return true }
 
 func readBearerToken(r io.Reader) (bearerTokenCreds, error) {
 	b, err := io.ReadAll(r)
