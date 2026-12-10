@@ -43,8 +43,9 @@ type processWaiter interface {
 
 // wakeupContext returns the context for the wait on the actor's wakeup probes,
 // and the function that the exit watch calls for each container exit. The exit
-// of a container with a wakeup probe cancels the context, because that probe
-// cannot pass. stop releases the context.
+// of a container with a wakeup probe cancels the context: its probe cannot
+// pass, or passed before the exit while the wait is on another container.
+// stop releases the context.
 func wakeupContext(ctx context.Context, containers []*ateworkerpb.Container) (_ context.Context, exited func(name string, code int32), stop func()) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	exited = func(name string, code int32) {
