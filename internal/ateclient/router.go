@@ -66,9 +66,9 @@ type RouterDialer struct {
 }
 
 // NewRouterDialer returns a dialer that reaches install's atenet-router
-// CONNECT-TLS listener through a port-forward. It verifies the router's servicedns serving
-// certificate and presents a podidentity certificate for the ingress client
-// ServiceAccount, which the router allows by default.
+// CONNECT-TLS listener through a port-forward. It verifies the router's
+// servicedns serving certificate and presents a podidentity certificate for
+// the ingress client ServiceAccount, which the router allows by default.
 //
 // The certificate is requested before NewRouterDialer returns, so a caller
 // without RBAC to create PodCertificateRequests fails here. It is requested
