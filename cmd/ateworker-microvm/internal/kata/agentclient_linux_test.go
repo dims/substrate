@@ -31,6 +31,8 @@ import (
 	"github.com/containerd/ttrpc"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"go.ate.dev/substrate/cmd/ateworker-microvm/internal/third_party/kata/agentpb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
@@ -185,15 +187,21 @@ func TestStartRootfsContainerClosesStdin(t *testing.T) {
 
 // kata-agent's do_read_stream signals stdio pipe EOF after container exit by
 // returning an empty ReadStreamResponse with a nil error. StreamReader.Read
-// must translate that into io.EOF on the first empty response.
-func TestStreamReaderEmptyDataReturnsEOF(t *testing.T) {
+// must translate that into io.EOF on the first empty response. An RPC error is
+// not the end of the output, so Read must return it.
+func TestStreamReaderEnd(t *testing.T) {
+	agentErr := status.Error(codes.NotFound, "InvalidExecId")
 	for _, tc := range []struct {
 		name   string
 		method string
 		stderr bool
+		// endErr is the agent's answer after the chunks. Nil is empty data.
+		endErr error
 	}{
 		{name: "stdout", method: "ReadStdout", stderr: false},
 		{name: "stderr", method: "ReadStderr", stderr: true},
+		{name: "stdout agent error", method: "ReadStdout", stderr: false, endErr: agentErr},
+		{name: "stderr agent error", method: "ReadStderr", stderr: true, endErr: agentErr},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			chunks := [][]byte{[]byte("line 1\n"), []byte("line 2\n")}
@@ -213,24 +221,30 @@ func TestStreamReaderEmptyDataReturnsEOF(t *testing.T) {
 						return &agentpb.ReadStreamResponse{Data: chunks[i]}, nil
 					}
 					if i == len(chunks) {
+						if tc.endErr != nil {
+							return nil, tc.endErr
+						}
 						return &agentpb.ReadStreamResponse{}, nil
 					}
-					t.Errorf("Read called again after the empty EOF response")
-					return nil, errors.New("unexpected Read after EOF")
+					t.Errorf("Read called again after the end of the stream")
+					return nil, errors.New("unexpected Read after the end")
 				},
 			})
 
 			r := NewStdioReader(t.Context(), ac, "c_main", "c_main", tc.stderr)
 			got, err := io.ReadAll(r)
-			if err != nil {
+			if tc.endErr == nil && err != nil {
 				t.Fatalf("io.ReadAll: %v", err)
+			}
+			if tc.endErr != nil && status.Code(err) != codes.NotFound {
+				t.Fatalf("io.ReadAll error = %v, want the agent's NotFound", err)
 			}
 			if want := "line 1\nline 2\n"; string(got) != want {
 				t.Errorf("got %q, want %q", got, want)
 			}
 			wantCalls := len(chunks) + 1
 			if calls != wantCalls {
-				t.Errorf("RPC calls = %d, want %d (must stop on first empty response)", calls, wantCalls)
+				t.Errorf("RPC calls = %d, want %d (must stop at the end of the stream)", calls, wantCalls)
 			}
 
 			// A zero-length read buffer must not be treated as stream EOF or issue an RPC.

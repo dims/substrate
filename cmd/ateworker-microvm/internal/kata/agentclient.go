@@ -302,7 +302,8 @@ func (a *AgentClient) StatsContainer(ctx context.Context, containerID string) (*
 
 // StreamReader adapts ReadStdout/ReadStderr unary calls into an io.Reader for
 // actorlog. It returns io.EOF when kata-agent returns empty data on container
-// stdio EOF or when an RPC errors (context cancellation or connection close).
+// stdio EOF, and the RPC's error when a call fails, such as on a closed
+// connection.
 type StreamReader struct {
 	ctx         context.Context
 	ac          *AgentClient
@@ -321,8 +322,10 @@ func NewStdioReader(ctx context.Context, ac *AgentClient, containerID, execID st
 // Read issues one ReadStdout or ReadStderr RPC for up to len(p) bytes. kata-agent
 // answers with empty data at stdio EOF (its agent.proto doesn't document this, but
 // kata's own runtime treats it the same way in virtcontainers readProcessStream),
-// so an empty response returns io.EOF, as does an RPC error. A zero-length p
-// returns without an RPC, since that request would also come back empty.
+// so an empty response returns io.EOF. An RPC error is returned: the agent did
+// not report the end of the output, so the last bytes read may be a cut line. A
+// zero-length p returns without an RPC, since that request would also come back
+// empty.
 func (r *StreamReader) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
@@ -337,7 +340,7 @@ func (r *StreamReader) Read(p []byte) (int, error) {
 		data, err = r.ac.ReadStdout(r.ctx, r.containerID, r.execID, uint32(len(p)))
 	}
 	if err != nil {
-		return 0, io.EOF
+		return 0, err
 	}
 	if len(data) == 0 {
 		return 0, io.EOF

@@ -482,7 +482,7 @@ func TestStartRootfsContainerForwardsLogs(t *testing.T) {
 	})
 
 	t.Run("live container streams before probe and unblocks on failure close", func(t *testing.T) {
-		firstLineWritten := make(chan struct{})
+		outputRead := make(chan struct{})
 		var stdoutCalls int
 		var mu sync.Mutex
 		ac, vsockPath := startFakeKataAgent(t, map[string]ttrpc.Method{
@@ -499,7 +499,10 @@ func TestStartRootfsContainerForwardsLogs(t *testing.T) {
 					return &agentpb.ReadStreamResponse{Data: []byte("listening on wrong port\n")}, nil
 				}
 				if call == 2 {
-					close(firstLineWritten)
+					return &agentpb.ReadStreamResponse{Data: []byte("half a li")}, nil
+				}
+				if call == 3 {
+					close(outputRead)
 				}
 				// Simulate a still-running container whose stdout blocks while
 				// wakeupprobe.WaitAll times out and fails.
@@ -524,17 +527,24 @@ func TestStartRootfsContainerForwardsLogs(t *testing.T) {
 			t.Fatalf("startRootfsContainer: %v", err)
 		}
 
-		// Before any wakeup probe completes, the first log line has already been
-		// read and the forwarder has issued the next ReadStdout call.
-		<-firstLineWritten
+		// Before any wakeup probe completes, the forwarder has already read the
+		// output and issued the next ReadStdout call.
+		<-outputRead
 
 		// Simulate wakeupprobe.WaitAll failing and the defer closing the agent.
 		if err := ac.Close(); err != nil {
 			t.Fatalf("ac.Close: %v", err)
 		}
 
-		if got := buf.String(); !strings.Contains(got, "listening on wrong port") {
+		got := buf.String()
+		if !strings.Contains(got, "listening on wrong port") {
 			t.Errorf("forwarded logs = %s, want startup log before probe failure", got)
+		}
+		// The close cut the second line.
+		if !slices.ContainsFunc(strings.Split(got, "\n"), func(rec string) bool {
+			return strings.Contains(rec, `"message":"half a li"`) && strings.Contains(rec, `"ate.log.partial":true`)
+		}) {
+			t.Errorf("forwarded logs = %s, want the cut line as a partial chunk", got)
 		}
 	})
 
