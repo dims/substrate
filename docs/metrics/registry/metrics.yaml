@@ -175,8 +175,11 @@ groups:
       - id: ate.log.partial
         stability: development
         type: boolean
-        brief: Whether another chunk of the same log line follows.
-        note: Logs only. Set to true on non-final chunks and absent otherwise.
+        brief: Whether the record is a chunk that does not end its log line.
+        note: >
+          Logs only. Set to true on the non-final chunks of a split line, and on
+          the last chunk of a line that a stream error cut. No final chunk
+          follows a cut line. Absent otherwise.
 
   - id: registry.ate.template
     type: attribute_group

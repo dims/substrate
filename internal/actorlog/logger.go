@@ -20,7 +20,8 @@
 // The logger attaches trace context only to lifecycle events. A forwarder
 // goroutine covers a whole container stream and cannot tell which request
 // produced a given line. Actor-supplied trace_id/span_id fields pass through
-// unless the line exceeds maxLineBytes and is logged as text chunks.
+// unless the line is logged as text chunks: it exceeds maxLineBytes, or a
+// stream error cut it.
 package actorlog
 
 import (
@@ -125,7 +126,9 @@ const maxLineBytes = 32 << 10
 
 // WrapContainerLogs reads log lines from r, parses them, and logs them in a unified
 // structured format. containerName is added as the ate.actor.container.name label.
-// stream is stdout or stderr, or empty when the two share a pipe.
+// stream is stdout or stderr, or empty when the two share a pipe. If r ends with
+// an error other than io.EOF, the bytes after the last newline are a cut line,
+// logged as a partial text chunk.
 func (al *ActorLogger) WrapContainerLogs(r io.Reader, a resources.ActorAttribution, containerName, stream string) {
 	rdr := bufio.NewReader(r)
 	var line []byte
@@ -156,9 +159,10 @@ func (al *ActorLogger) WrapContainerLogs(r io.Reader, a resources.ActorAttributi
 		}
 
 		end := err != nil && !errors.Is(err, bufio.ErrBufferFull)
+		cut := end && !errors.Is(err, io.EOF)
 		if eol || end {
 			if len(line) > 0 {
-				al.logLine(line, a, containerName, stream, !split, false)
+				al.logLine(line, a, containerName, stream, !split && !cut, cut)
 			}
 			line, split = line[:0], false
 		}
@@ -169,7 +173,7 @@ func (al *ActorLogger) WrapContainerLogs(r io.Reader, a resources.ActorAttributi
 }
 
 // logLine merges a JSON object into the record when parse is set. Otherwise it
-// writes the line as text. If partial is set, more chunks follow for this line.
+// writes the line as text. If partial is set, the chunk does not end its line.
 func (al *ActorLogger) logLine(line []byte, a resources.ActorAttribution, containerName, stream string, parse, partial bool) {
 	var m map[string]any
 	if parse {

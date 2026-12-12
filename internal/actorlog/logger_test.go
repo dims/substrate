@@ -18,12 +18,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 
 	"go.opentelemetry.io/otel/trace"
@@ -358,12 +360,14 @@ func TestWrapContainerLogs_LongLines(t *testing.T) {
 	cappedMessage := long(lineLimit - len(`{"msg":""}`))
 	cappedJSON := `{"msg":"` + cappedMessage + `"}`
 
+	streamErr := errors.New("stream closed")
 	type testCase struct {
-		name  string
-		input string
-		want  []string
-		field string
-		more  []int // indexes of non-final chunks
+		name    string
+		input   string
+		readErr error // ends the stream in place of io.EOF
+		want    []string
+		field   string
+		more    []int // indexes of partial chunks
 	}
 	tests := []testCase{
 		{
@@ -413,6 +417,27 @@ func TestWrapContainerLogs_LongLines(t *testing.T) {
 			want:  []string{longJSON[:lineLimit], longJSON[lineLimit:]},
 			more:  []int{0},
 		},
+		{
+			name:    "stream error cuts the last line",
+			input:   "before\ncut",
+			readErr: streamErr,
+			want:    []string{"before", "cut"},
+			more:    []int{1},
+		},
+		{
+			name:    "JSON cut by a stream error is logged as text",
+			input:   `{"msg":"cut"}`,
+			readErr: streamErr,
+			want:    []string{`{"msg":"cut"}`},
+			more:    []int{0},
+		},
+		{
+			name:    "stream error cuts a split line",
+			input:   long(lineLimit + 5),
+			readErr: streamErr,
+			want:    []string{long(lineLimit), long(5)},
+			more:    []int{0, 1},
+		},
 	}
 	for _, text := range []string{"é", "界", "😀"} {
 		for offset := 1; offset < len(text); offset++ {
@@ -430,9 +455,13 @@ func TestWrapContainerLogs_LongLines(t *testing.T) {
 			if tt.field == "" {
 				tt.field = "message"
 			}
+			var r io.Reader = strings.NewReader(tt.input)
+			if tt.readErr != nil {
+				r = io.MultiReader(r, iotest.ErrReader(tt.readErr))
+			}
 			var buf bytes.Buffer
 			al := NewActorLogger(&buf, false)
-			al.WrapContainerLogs(strings.NewReader(tt.input), testAttribution, testContainer, "")
+			al.WrapContainerLogs(r, testAttribution, testContainer, "")
 
 			var got []string
 			for i, rec := range bytes.Split(bytes.TrimSuffix(buf.Bytes(), []byte("\n")), []byte("\n")) {
